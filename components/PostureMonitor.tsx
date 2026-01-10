@@ -16,7 +16,7 @@ import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 
 type CameraState = "idle" | "requesting" | "active" | "denied" | "error";
-type CalibrationStep = "idle" | "waiting" | "countdown-good" | "countdown-bad" | "complete";
+type CalibrationStep = "idle" | "waiting" | "countdown-good" | "countdown-bad" | "complete" | "failed";
 
 const defaultMetrics: PostureMetrics = {
   headHeightScore: 50,
@@ -28,10 +28,13 @@ const defaultMetrics: PostureMetrics = {
 
 const CALIBRATION_MESSAGES = {
   "waiting": "Get ready to calibrate...",
-  "countdown-good": "Sit up straight with your best posture...",
-  "countdown-bad": "Now slouch like you normally would when tired...",
+  "countdown-good": "Sit up straight with your best posture",
+  "countdown-bad": "Now slouch like you normally would when tired",
   "complete": "Calibration complete!",
+  "failed": "Calibration failed",
 };
+
+const COUNTDOWN_SECONDS = 5;
 
 export default function PostureMonitor() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -145,7 +148,7 @@ export default function PostureMonitor() {
     setErrorMessage(null);
     setGoodPosture(null);
     setCalibrationStep("countdown-good");
-    setCalibrationCountdown(3);
+    setCalibrationCountdown(COUNTDOWN_SECONDS);
     
     // Step 1: Capture good posture
     const step1Interval = setInterval(() => {
@@ -162,7 +165,7 @@ export default function PostureMonitor() {
               // Start step 2 after a brief pause
               setTimeout(() => {
                 setCalibrationStep("countdown-bad");
-                setCalibrationCountdown(3);
+                setCalibrationCountdown(COUNTDOWN_SECONDS);
                 
                 // Step 2: Capture bad posture
                 const step2Interval = setInterval(() => {
@@ -193,13 +196,13 @@ export default function PostureMonitor() {
                             }, 1500);
                           } else {
                             // Invalid - good posture wasn't better than bad
-                            setErrorMessage("Calibration failed: Make sure to sit up straight for good posture and slouch for bad posture");
-                            setCalibrationStep("idle");
+                            setErrorMessage("Make sure to sit up straight for good posture, then slouch for bad posture. The difference must be noticeable.");
+                            setCalibrationStep("failed");
                             setGoodPosture(null);
                           }
                         } else {
-                          setErrorMessage("Calibration failed - ensure you're fully visible");
-                          setCalibrationStep("idle");
+                          setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
+                          setCalibrationStep("failed");
                           setGoodPosture(null);
                         }
                       }
@@ -210,8 +213,8 @@ export default function PostureMonitor() {
                 }, 1000);
               }, 500);
             } else {
-              setErrorMessage("Calibration failed - ensure you're fully visible");
-              setCalibrationStep("idle");
+              setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
+              setCalibrationStep("failed");
             }
           }
           return 0;
@@ -229,6 +232,12 @@ export default function PostureMonitor() {
     }
     runCalibration();
   }, [isDetecting, runCalibration]);
+
+  // Dismiss failed state and go back to idle
+  const dismissFailure = useCallback(() => {
+    setCalibrationStep("idle");
+    setErrorMessage(null);
+  }, []);
 
   // Pose detection loop
   const detectPose = useCallback(() => {
@@ -384,7 +393,7 @@ export default function PostureMonitor() {
     </div>
   );
 
-  const isCalibrating = calibrationStep !== "idle" && calibrationStep !== "complete";
+  const isCalibrating = calibrationStep !== "idle" && calibrationStep !== "complete" && calibrationStep !== "failed";
 
   return (
     <div className="flex flex-col items-center justify-center h-screen p-4 gap-3 overflow-hidden">
@@ -396,7 +405,7 @@ export default function PostureMonitor() {
       </header>
 
       {/* Gauge - only show when camera is active and not calibrating */}
-      {cameraState === "active" && !isCalibrating && (
+      {cameraState === "active" && !isCalibrating && calibrationStep !== "failed" && (
         <div className="shrink-0">
           <PostureGauge score={score} size={160} />
         </div>
@@ -421,55 +430,78 @@ export default function PostureMonitor() {
 
         {/* Calibration overlay - Step 1: Good posture */}
         {calibrationStep === "countdown-good" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
-            <div className="flex items-center gap-3 mb-3">
-              <div className="w-7 h-7 rounded-full bg-emerald-500 flex items-center justify-center text-white text-sm font-bold">1</div>
-              <div className="w-6 h-0.5 bg-gray-600 rounded" />
-              <div className="w-7 h-7 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 text-sm font-bold">2</div>
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-6">
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-12 h-12 rounded-full bg-emerald-500 flex items-center justify-center text-white text-xl font-bold">1</div>
+              <div className="w-12 h-1 bg-gray-600 rounded" />
+              <div className="w-12 h-12 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 text-xl font-bold">2</div>
             </div>
-            <div className="text-7xl font-bold text-emerald-400 animate-pulse mb-3">
+            <div className="text-9xl font-bold text-emerald-400 animate-pulse mb-6">
               {calibrationCountdown}
             </div>
-            <p className="text-white text-base font-medium text-center px-4">
+            <p className="text-white text-2xl font-semibold text-center mb-2">
               {CALIBRATION_MESSAGES["countdown-good"]}
             </p>
-            <p className="text-emerald-400 text-sm mt-1">✓ Good posture</p>
+            <p className="text-emerald-400 text-xl mt-2">✓ Good posture</p>
           </div>
         )}
 
         {/* Calibration overlay - Step 2: Bad posture */}
         {calibrationStep === "countdown-bad" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
-            <div className="flex items-center gap-3 mb-3">
-              <div className="w-7 h-7 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-6">
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-12 h-12 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
+                <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <div className="w-6 h-0.5 bg-emerald-500 rounded" />
-              <div className="w-7 h-7 rounded-full bg-amber-500 flex items-center justify-center text-white text-sm font-bold">2</div>
+              <div className="w-12 h-1 bg-emerald-500 rounded" />
+              <div className="w-12 h-12 rounded-full bg-amber-500 flex items-center justify-center text-white text-xl font-bold">2</div>
             </div>
-            <div className="text-7xl font-bold text-amber-400 animate-pulse mb-3">
+            <div className="text-9xl font-bold text-amber-400 animate-pulse mb-6">
               {calibrationCountdown}
             </div>
-            <p className="text-white text-base font-medium text-center px-4">
+            <p className="text-white text-2xl font-semibold text-center mb-2">
               {CALIBRATION_MESSAGES["countdown-bad"]}
             </p>
-            <p className="text-amber-400 text-sm mt-1">😴 Slouched posture</p>
+            <p className="text-amber-400 text-xl mt-2">😴 Slouched posture</p>
           </div>
         )}
 
         {/* Calibration complete overlay */}
         {calibrationStep === "complete" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
-            <div className="w-16 h-16 rounded-full bg-emerald-500/20 flex items-center justify-center mb-3 animate-in zoom-in duration-300">
-              <svg className="w-10 h-10 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10">
+            <div className="w-24 h-24 rounded-full bg-emerald-500/20 flex items-center justify-center mb-6 animate-in zoom-in duration-300">
+              <svg className="w-14 h-14 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <p className="text-emerald-400 text-lg font-medium">
+            <p className="text-emerald-400 text-3xl font-semibold">
               {CALIBRATION_MESSAGES["complete"]}
             </p>
+          </div>
+        )}
+
+        {/* Calibration failed overlay - PROMINENT */}
+        {calibrationStep === "failed" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 backdrop-blur-sm z-10 p-6">
+            <div className="w-24 h-24 rounded-full bg-red-500/20 flex items-center justify-center mb-6">
+              <svg className="w-14 h-14 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </div>
+            <p className="text-red-400 text-3xl font-semibold mb-4">
+              {CALIBRATION_MESSAGES["failed"]}
+            </p>
+            <p className="text-gray-300 text-lg text-center max-w-md mb-8">
+              {errorMessage}
+            </p>
+            <button
+              onClick={dismissFailure}
+              className="px-6 py-3 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 rounded-xl text-red-400 text-lg font-medium transition-all"
+            >
+              Try Again
+            </button>
           </div>
         )}
 
@@ -535,14 +567,6 @@ export default function PostureMonitor() {
           </div>
         )}
       </div>
-
-      {/* Error message toast */}
-      {errorMessage && cameraState === "active" && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 px-3 py-2 bg-red-500/20 border border-red-500/40 rounded-lg text-red-400 text-xs max-w-sm text-center animate-in slide-in-from-bottom-4 duration-300 z-50">
-          {errorMessage}
-          <button onClick={() => setErrorMessage(null)} className="ml-2 text-red-300 hover:text-red-200">✕</button>
-        </div>
-      )}
 
       {/* Metrics panel - compact */}
       {cameraState === "active" && showMetrics && calibrationStep === "idle" && (
