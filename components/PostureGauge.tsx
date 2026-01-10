@@ -8,11 +8,17 @@ interface PostureGaugeProps {
 }
 
 export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
-  const strokeWidth = 12;
+  // Scale stroke and indicator based on size
+  const strokeWidth = Math.max(8, size * 0.06);
   const radius = (size - strokeWidth) / 2;
   const circumference = Math.PI * radius; // Half circle
   const progress = (score / 100) * circumference;
   const center = size / 2;
+  const indicatorRadius = Math.max(5, size * 0.04);
+  
+  // Scale text sizes
+  const scoreSize = size < 180 ? 'text-4xl' : 'text-5xl';
+  const labelSize = size < 180 ? 'text-xs' : 'text-sm';
   
   // Create gradient stops for the arc
   const gradientId = "posture-gradient";
@@ -21,7 +27,7 @@ export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
     <div className="relative flex flex-col items-center">
       <svg
         width={size}
-        height={size / 2 + 20}
+        height={size / 2 + 16}
         className="transform -rotate-0"
         style={{ overflow: "visible" }}
       >
@@ -33,7 +39,7 @@ export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
             <stop offset="100%" stopColor="hsl(120, 70%, 50%)" />
           </linearGradient>
           <filter id="glow">
-            <feGaussianBlur stdDeviation="3" result="coloredBlur" />
+            <feGaussianBlur stdDeviation="2" result="coloredBlur" />
             <feMerge>
               <feMergeNode in="coloredBlur" />
               <feMergeNode in="SourceGraphic" />
@@ -67,7 +73,7 @@ export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
         <circle
           cx={center + radius * Math.cos(Math.PI - (score / 100) * Math.PI)}
           cy={center - radius * Math.sin((score / 100) * Math.PI)}
-          r={8}
+          r={indicatorRadius}
           fill={getScoreColor(score)}
           className="posture-transition"
           filter="url(#glow)"
@@ -77,16 +83,15 @@ export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
       {/* Score display */}
       <div className="absolute bottom-0 flex flex-col items-center">
         <span 
-          className="text-5xl font-bold tabular-nums posture-transition"
+          className={`${scoreSize} font-bold tabular-nums posture-transition`}
           style={{ color: getScoreColor(score) }}
         >
           {score}
         </span>
-        <span className="text-gray-400 text-sm font-medium tracking-wide">
+        <span className={`text-gray-400 ${labelSize} font-medium tracking-wide`}>
           POSTURE SCORE
         </span>
       </div>
     </div>
   );
 }
-

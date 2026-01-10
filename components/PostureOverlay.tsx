@@ -33,22 +33,22 @@ export default function PostureOverlay({
       />
       
       {/* Status message */}
-      <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/80 to-transparent rounded-b-2xl">
+      <div className="absolute bottom-0 left-0 right-0 px-3 py-2 bg-gradient-to-t from-black/80 to-transparent rounded-b-2xl">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             {/* Status indicator dot */}
             <div
-              className={`w-3 h-3 rounded-full posture-transition ${
+              className={`w-2 h-2 rounded-full posture-transition ${
                 shouldPulse ? "animate-pulse" : ""
               }`}
               style={{ backgroundColor: color }}
             />
-            <span className="text-white font-medium">{message}</span>
+            <span className="text-white text-sm font-medium">{message}</span>
           </div>
           
           {/* Detection status */}
           {!isDetecting && (
-            <span className="text-gray-400 text-sm">
+            <span className="text-gray-400 text-xs">
               Waiting for pose...
             </span>
           )}

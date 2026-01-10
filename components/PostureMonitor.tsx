@@ -16,7 +16,7 @@ import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 
 type CameraState = "idle" | "requesting" | "active" | "denied" | "error";
-type CalibrationStep = "idle" | "countdown-good" | "countdown-bad" | "complete";
+type CalibrationStep = "idle" | "waiting" | "countdown-good" | "countdown-bad" | "complete";
 
 const defaultMetrics: PostureMetrics = {
   headHeightScore: 50,
@@ -27,6 +27,7 @@ const defaultMetrics: PostureMetrics = {
 };
 
 const CALIBRATION_MESSAGES = {
+  "waiting": "Get ready to calibrate...",
   "countdown-good": "Sit up straight with your best posture...",
   "countdown-bad": "Now slouch like you normally would when tired...",
   "complete": "Calibration complete!",
@@ -42,6 +43,7 @@ export default function PostureMonitor() {
   const isLoadingRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const landmarksRef = useRef<NormalizedLandmark[] | null>(null);
+  const hasAutoCalibrated = useRef(false);
 
   const [cameraState, setCameraState] = useState<CameraState>("idle");
   const [isModelLoading, setIsModelLoading] = useState(false);
@@ -138,13 +140,8 @@ export default function PostureMonitor() {
     }
   }, []);
 
-  // Two-step calibration flow
-  const startCalibration = useCallback(() => {
-    if (!isDetecting) {
-      setErrorMessage("Please ensure you are visible in the camera first");
-      return;
-    }
-    
+  // Run calibration flow
+  const runCalibration = useCallback(() => {
     setErrorMessage(null);
     setGoodPosture(null);
     setCalibrationStep("countdown-good");
@@ -178,7 +175,6 @@ export default function PostureMonitor() {
                         const badMeasurement = capturePostureMeasurement(landmarksRef.current);
                         if (badMeasurement && measurement) {
                           // Validate that good posture is actually "better" than bad
-                          // Good posture should have higher head height
                           const goodNorm = measurement.headHeight / measurement.shoulderWidth;
                           const badNorm = badMeasurement.headHeight / badMeasurement.shoulderWidth;
                           
@@ -223,14 +219,16 @@ export default function PostureMonitor() {
         return prev - 1;
       });
     }, 1000);
-  }, [isDetecting]);
-
-  // Clear calibration
-  const clearCalibration = useCallback(() => {
-    setCalibration(null);
-    setGoodPosture(null);
-    setCalibrationStep("idle");
   }, []);
+
+  // Start calibration (called from button)
+  const startCalibration = useCallback(() => {
+    if (!isDetecting) {
+      setErrorMessage("Please ensure you are visible in the camera first");
+      return;
+    }
+    runCalibration();
+  }, [isDetecting, runCalibration]);
 
   // Pose detection loop
   const detectPose = useCallback(() => {
@@ -318,6 +316,18 @@ export default function PostureMonitor() {
     await startCamera();
   }, [initializePoseLandmarker, startCamera]);
 
+  // Auto-start calibration when detection begins
+  useEffect(() => {
+    if (isDetecting && !calibration && !hasAutoCalibrated.current && calibrationStep === "idle") {
+      hasAutoCalibrated.current = true;
+      // Small delay to let the user get positioned
+      const timer = setTimeout(() => {
+        runCalibration();
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [isDetecting, calibration, calibrationStep, runCalibration]);
+
   // Start detection loop when camera is active
   useEffect(() => {
     if (cameraState === "active" && poseLandmarkerRef.current) {
@@ -361,7 +371,7 @@ export default function PostureMonitor() {
   const MetricBar = ({ label, value }: { label: string; value: number }) => (
     <div className="flex items-center gap-2">
       <span className="text-xs text-gray-400 w-24 truncate">{label}</span>
-      <div className="flex-1 h-2 bg-gray-800 rounded-full overflow-hidden">
+      <div className="flex-1 h-1.5 bg-gray-800 rounded-full overflow-hidden">
         <div
           className="h-full rounded-full transition-all duration-300"
           style={{
@@ -370,31 +380,30 @@ export default function PostureMonitor() {
           }}
         />
       </div>
-      <span className="text-xs text-gray-400 w-8 text-right">{value}</span>
+      <span className="text-xs text-gray-400 w-6 text-right">{value}</span>
     </div>
   );
 
   const isCalibrating = calibrationStep !== "idle" && calibrationStep !== "complete";
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen p-6 gap-8">
+    <div className="flex flex-col items-center justify-center h-screen p-4 gap-3 overflow-hidden">
       {/* Header */}
-      <header className="text-center">
-        <h1 className="text-4xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
+      <header className="text-center shrink-0">
+        <h1 className="text-2xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
           PosturePro
         </h1>
-        <p className="text-gray-400 mt-2">Real-time posture monitoring</p>
       </header>
 
       {/* Gauge - only show when camera is active and not calibrating */}
       {cameraState === "active" && !isCalibrating && (
-        <div className="animate-in fade-in slide-in-from-top-4 duration-500">
-          <PostureGauge score={score} size={220} />
+        <div className="shrink-0">
+          <PostureGauge score={score} size={160} />
         </div>
       )}
 
       {/* Video container */}
-      <div className="relative w-full max-w-2xl aspect-[4/3] rounded-2xl overflow-hidden bg-gray-900/50 backdrop-blur-sm border border-white/10">
+      <div className="relative w-full max-w-xl flex-1 min-h-0 rounded-2xl overflow-hidden bg-gray-900/50 backdrop-blur-sm border border-white/10">
         {/* Video element */}
         <video
           ref={videoRef}
@@ -413,55 +422,54 @@ export default function PostureMonitor() {
         {/* Calibration overlay - Step 1: Good posture */}
         {calibrationStep === "countdown-good" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">1</div>
-              <div className="w-8 h-1 bg-gray-600 rounded" />
-              <div className="w-8 h-8 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 font-bold">2</div>
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-7 h-7 rounded-full bg-emerald-500 flex items-center justify-center text-white text-sm font-bold">1</div>
+              <div className="w-6 h-0.5 bg-gray-600 rounded" />
+              <div className="w-7 h-7 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 text-sm font-bold">2</div>
             </div>
-            <div className="text-8xl font-bold text-emerald-400 animate-pulse mb-4">
+            <div className="text-7xl font-bold text-emerald-400 animate-pulse mb-3">
               {calibrationCountdown}
             </div>
-            <p className="text-white text-lg font-medium text-center px-4">
+            <p className="text-white text-base font-medium text-center px-4">
               {CALIBRATION_MESSAGES["countdown-good"]}
             </p>
-            <p className="text-emerald-400 text-sm mt-2">✓ Good posture</p>
+            <p className="text-emerald-400 text-sm mt-1">✓ Good posture</p>
           </div>
         )}
 
         {/* Calibration overlay - Step 2: Bad posture */}
         {calibrationStep === "countdown-bad" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-7 h-7 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <div className="w-8 h-1 bg-emerald-500 rounded" />
-              <div className="w-8 h-8 rounded-full bg-amber-500 flex items-center justify-center text-white font-bold">2</div>
+              <div className="w-6 h-0.5 bg-emerald-500 rounded" />
+              <div className="w-7 h-7 rounded-full bg-amber-500 flex items-center justify-center text-white text-sm font-bold">2</div>
             </div>
-            <div className="text-8xl font-bold text-amber-400 animate-pulse mb-4">
+            <div className="text-7xl font-bold text-amber-400 animate-pulse mb-3">
               {calibrationCountdown}
             </div>
-            <p className="text-white text-lg font-medium text-center px-4">
+            <p className="text-white text-base font-medium text-center px-4">
               {CALIBRATION_MESSAGES["countdown-bad"]}
             </p>
-            <p className="text-amber-400 text-sm mt-2">😴 Slouched posture</p>
+            <p className="text-amber-400 text-sm mt-1">😴 Slouched posture</p>
           </div>
         )}
 
         {/* Calibration complete overlay */}
         {calibrationStep === "complete" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
-            <div className="w-20 h-20 rounded-full bg-emerald-500/20 flex items-center justify-center mb-4 animate-in zoom-in duration-300">
-              <svg className="w-12 h-12 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div className="w-16 h-16 rounded-full bg-emerald-500/20 flex items-center justify-center mb-3 animate-in zoom-in duration-300">
+              <svg className="w-10 h-10 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <p className="text-emerald-400 text-xl font-medium">
+            <p className="text-emerald-400 text-lg font-medium">
               {CALIBRATION_MESSAGES["complete"]}
             </p>
-            <p className="text-gray-400 text-sm mt-2">Your posture range has been recorded</p>
           </div>
         )}
 
@@ -472,8 +480,8 @@ export default function PostureMonitor() {
 
         {/* Calibration indicator */}
         {calibration && cameraState === "active" && calibrationStep === "idle" && (
-          <div className="absolute top-4 right-4 flex items-center gap-2 px-3 py-1.5 bg-emerald-500/20 border border-emerald-500/40 rounded-full">
-            <div className="w-2 h-2 bg-emerald-400 rounded-full" />
+          <div className="absolute top-3 right-3 flex items-center gap-1.5 px-2 py-1 bg-emerald-500/20 border border-emerald-500/40 rounded-full">
+            <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
             <span className="text-emerald-400 text-xs font-medium">Calibrated</span>
           </div>
         )}
@@ -484,69 +492,44 @@ export default function PostureMonitor() {
             <button
               onClick={startMonitoring}
               disabled={isModelLoading}
-              className="group relative px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 rounded-xl font-semibold text-white shadow-lg shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:scale-105 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="group relative px-6 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 rounded-xl font-semibold text-white shadow-lg shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:scale-105 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isModelLoading ? (
-                <span className="flex items-center gap-3">
-                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Loading AI Model...
+                <span className="flex items-center gap-2">
+                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Loading...
                 </span>
               ) : (
-                <span className="flex items-center gap-3">
-                  <svg
-                    className="w-6 h-6"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"
-                    />
+                <span className="flex items-center gap-2">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
                   </svg>
                   Start Monitoring
                 </span>
               )}
             </button>
-            <p className="text-gray-400 text-sm mt-4 max-w-xs text-center">
-              Enable your camera to begin real-time posture analysis
-            </p>
+            <p className="text-gray-400 text-xs mt-3">Enable camera for posture analysis</p>
           </div>
         )}
 
         {/* Loading state */}
         {cameraState === "requesting" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm">
-            <div className="w-12 h-12 border-4 border-emerald-500/30 border-t-emerald-500 rounded-full animate-spin" />
-            <p className="text-gray-300 mt-4">Accessing camera...</p>
+            <div className="w-10 h-10 border-3 border-emerald-500/30 border-t-emerald-500 rounded-full animate-spin" />
+            <p className="text-gray-300 text-sm mt-3">Accessing camera...</p>
           </div>
         )}
 
         {/* Error states */}
         {(cameraState === "denied" || cameraState === "error") && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm p-6">
-            <div className="w-16 h-16 rounded-full bg-red-500/20 flex items-center justify-center mb-4">
-              <svg
-                className="w-8 h-8 text-red-400"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                />
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+            <div className="w-12 h-12 rounded-full bg-red-500/20 flex items-center justify-center mb-3">
+              <svg className="w-6 h-6 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
             </div>
-            <p className="text-red-400 text-center max-w-sm">{errorMessage}</p>
-            <button
-              onClick={startMonitoring}
-              className="mt-4 px-6 py-2 bg-white/10 hover:bg-white/20 rounded-lg text-white transition-colors"
-            >
+            <p className="text-red-400 text-sm text-center max-w-sm">{errorMessage}</p>
+            <button onClick={startMonitoring} className="mt-3 px-4 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg text-white text-sm transition-colors">
               Try Again
             </button>
           </div>
@@ -555,25 +538,16 @@ export default function PostureMonitor() {
 
       {/* Error message toast */}
       {errorMessage && cameraState === "active" && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-3 bg-red-500/20 border border-red-500/40 rounded-lg text-red-400 text-sm max-w-md text-center animate-in slide-in-from-bottom-4 duration-300">
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 px-3 py-2 bg-red-500/20 border border-red-500/40 rounded-lg text-red-400 text-xs max-w-sm text-center animate-in slide-in-from-bottom-4 duration-300 z-50">
           {errorMessage}
-          <button 
-            onClick={() => setErrorMessage(null)}
-            className="ml-3 text-red-300 hover:text-red-200"
-          >
-            ✕
-          </button>
+          <button onClick={() => setErrorMessage(null)} className="ml-2 text-red-300 hover:text-red-200">✕</button>
         </div>
       )}
 
-      {/* Metrics panel - collapsible */}
+      {/* Metrics panel - compact */}
       {cameraState === "active" && showMetrics && calibrationStep === "idle" && (
-        <div className="w-full max-w-2xl p-4 bg-gray-900/50 backdrop-blur-sm border border-white/10 rounded-xl animate-in fade-in slide-in-from-top-2 duration-300">
-          <h3 className="text-sm font-medium text-gray-300 mb-3">
-            Posture Metrics
-            {calibration && <span className="text-emerald-400 ml-2 text-xs">(calibrated)</span>}
-          </h3>
-          <div className="space-y-2">
+        <div className="w-full max-w-xl px-3 py-2 bg-gray-900/50 backdrop-blur-sm border border-white/10 rounded-xl shrink-0">
+          <div className="space-y-1.5">
             <MetricBar label="Head Height" value={metrics.headHeightScore} />
             <MetricBar label="Shoulder Width" value={metrics.shoulderWidthScore} />
             <MetricBar label="Shoulder Level" value={metrics.shoulderLevelScore} />
@@ -583,94 +557,52 @@ export default function PostureMonitor() {
         </div>
       )}
 
-      {/* Controls */}
+      {/* Controls - compact inline */}
       {cameraState === "active" && calibrationStep === "idle" && (
-        <div className="flex flex-col items-center gap-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
-          {/* Primary controls */}
-          <div className="flex items-center gap-4">
-            {/* Calibrate button */}
-            <button
-              onClick={calibration ? clearCalibration : startCalibration}
-              disabled={!isDetecting}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all ${
-                calibration
-                  ? "bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 border border-amber-500/40"
-                  : "bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 border border-emerald-500/40"
-              } disabled:opacity-50 disabled:cursor-not-allowed`}
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                {calibration ? (
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                  />
-                ) : (
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                )}
-              </svg>
-              {calibration ? "Recalibrate" : "Calibrate"}
-            </button>
-          </div>
+        <div className="flex items-center gap-4 shrink-0">
+          {/* Recalibrate button */}
+          <button
+            onClick={startCalibration}
+            disabled={!isDetecting}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all bg-gray-700/50 text-gray-300 hover:bg-gray-700 border border-gray-600/50 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Recalibrate
+          </button>
 
-          {/* Toggle controls */}
-          <div className="flex items-center gap-6">
-            {/* Skeleton toggle */}
-            <button
-              onClick={() => setShowSkeleton(!showSkeleton)}
-              className="flex items-center gap-3 cursor-pointer select-none group"
-            >
-              <div 
-                className={`relative w-11 h-6 rounded-full transition-colors ${
-                  showSkeleton ? 'bg-emerald-500' : 'bg-gray-700'
-                }`}
-              >
-                <div 
-                  className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform ${
-                    showSkeleton ? 'translate-x-5' : 'translate-x-0'
-                  }`} 
-                />
-              </div>
-              <span className="text-gray-400 text-sm group-hover:text-gray-300 transition-colors">Skeleton</span>
-            </button>
+          {/* Skeleton toggle */}
+          <button
+            onClick={() => setShowSkeleton(!showSkeleton)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-all ${
+              showSkeleton 
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
+                : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
+            }`}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+            </svg>
+            Skeleton
+          </button>
 
-            {/* Metrics toggle */}
-            <button
-              onClick={() => setShowMetrics(!showMetrics)}
-              className="flex items-center gap-3 cursor-pointer select-none group"
-            >
-              <div 
-                className={`relative w-11 h-6 rounded-full transition-colors ${
-                  showMetrics ? 'bg-emerald-500' : 'bg-gray-700'
-                }`}
-              >
-                <div 
-                  className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform ${
-                    showMetrics ? 'translate-x-5' : 'translate-x-0'
-                  }`} 
-                />
-              </div>
-              <span className="text-gray-400 text-sm group-hover:text-gray-300 transition-colors">Metrics</span>
-            </button>
-          </div>
+          {/* Metrics toggle */}
+          <button
+            onClick={() => setShowMetrics(!showMetrics)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-all ${
+              showMetrics 
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
+                : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
+            }`}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+            Metrics
+          </button>
         </div>
       )}
-
-      {/* Tips */}
-      <div className="text-center text-gray-500 text-sm max-w-md">
-        <p>
-          {!calibration && cameraState === "active" 
-            ? "Calibrate for accurate, personalized posture tracking."
-            : "Sit facing the camera with your shoulders visible."
-          }
-        </p>
-      </div>
     </div>
   );
 }
