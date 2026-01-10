@@ -36,9 +36,9 @@ export interface PostureAnalysisResult {
   metrics: PostureMetrics;
   message: string;
   details: {
-    headHeight: number;           // Normalized nose-to-shoulder height
-    headHeightRatio: number;      // Current vs baseline ratio
-    shoulderWidthRatio: number;   // Current vs baseline ratio
+    headHeight: number;           // Current normalized head height
+    headHeightPercent: number;    // 0-100% between bad and good posture
+    shoulderWidthPercent: number; // 0-100% between bad and good posture
     shoulderTilt: number;
     headTilt: number;
     spineDeviation: number;
@@ -46,17 +46,19 @@ export interface PostureAnalysisResult {
   issues: string[];
 }
 
-export interface BaselinePosture {
-  // Primary measurements (normalized by shoulder width)
+// Raw posture measurements (captured during calibration)
+export interface PostureMeasurement {
   headHeight: number;           // Vertical distance: shoulderMidY - nose.y
   shoulderWidth: number;        // Raw shoulder width
   noseToShoulderDist: number;   // 2D distance from nose to shoulder midpoint
-  
-  // Secondary measurements
   earHeight: number;            // Vertical distance: shoulderMidY - earMidY
-  eyeToShoulderDist: number;    // Eye midpoint to shoulder midpoint
-  
   timestamp: number;
+}
+
+// Full calibration with both good and bad posture
+export interface PostureCalibration {
+  good: PostureMeasurement;     // Best posture (sitting up straight)
+  bad: PostureMeasurement;      // Slouched posture (typical bad habit)
 }
 
 /**
@@ -102,17 +104,15 @@ function isVisible(landmark: NormalizedLandmark, threshold = 0.5): boolean {
 }
 
 /**
- * Capture baseline posture for calibration
- * User should be sitting in their BEST posture when this is called
+ * Capture current posture measurements from landmarks
+ * Used for both good and bad posture calibration
  */
-export function captureBaseline(
+export function capturePostureMeasurement(
   landmarks: NormalizedLandmark[]
-): BaselinePosture | null {
+): PostureMeasurement | null {
   if (!landmarks || landmarks.length < 25) return null;
 
   const nose = landmarks[LANDMARKS.NOSE];
-  const leftEye = landmarks[LANDMARKS.LEFT_EYE];
-  const rightEye = landmarks[LANDMARKS.RIGHT_EYE];
   const leftEar = landmarks[LANDMARKS.LEFT_EAR];
   const rightEar = landmarks[LANDMARKS.RIGHT_EAR];
   const leftShoulder = landmarks[LANDMARKS.LEFT_SHOULDER];
@@ -128,7 +128,6 @@ export function captureBaseline(
   const shoulderWidth = Math.abs(leftShoulder.x - rightShoulder.x);
 
   // HEAD HEIGHT: How far above the shoulder line is the nose?
-  // In screen coords, Y increases downward, so shoulderMidY - nose.y is positive when nose is above
   const headHeight = shoulderMidY - nose.y;
 
   // Nose to shoulder midpoint distance (2D)
@@ -140,33 +139,38 @@ export function captureBaseline(
   const earMidY = (leftEar.y + rightEar.y) / 2;
   const earHeight = shoulderMidY - earMidY;
 
-  // Eye to shoulder distance
-  const eyeMidX = (leftEye.x + rightEye.x) / 2;
-  const eyeMidY = (leftEye.y + rightEye.y) / 2;
-  const eyeToShoulderDist = Math.sqrt(
-    Math.pow(eyeMidX - shoulderMidX, 2) + Math.pow(eyeMidY - shoulderMidY, 2)
-  );
-
   return {
     headHeight,
     shoulderWidth,
     noseToShoulderDist,
     earHeight,
-    eyeToShoulderDist,
     timestamp: Date.now(),
   };
 }
 
 /**
+ * Map a value to a percentage between bad (0%) and good (100%)
+ */
+function mapToPercent(current: number, bad: number, good: number): number {
+  // Ensure good > bad (good posture = higher head, wider shoulders)
+  const range = good - bad;
+  if (Math.abs(range) < 0.001) return 50; // No meaningful range
+  
+  const percent = ((current - bad) / range) * 100;
+  return Math.max(0, Math.min(100, percent));
+}
+
+/**
  * Analyze posture from MediaPipe pose landmarks
  * 
- * PRIMARY METRIC: Head height (vertical drop when slouching)
- * When you slouch, your head DROPS DOWN toward your shoulders.
- * This is the most reliable indicator from a front-facing camera.
+ * With calibration: Score is based on where you are between your
+ * calibrated "bad" posture (0%) and "good" posture (100%)
+ * 
+ * Without calibration: Uses default thresholds (less accurate)
  */
 export function analyzePosture(
   landmarks: NormalizedLandmark[],
-  baseline?: BaselinePosture | null
+  calibration?: PostureCalibration | null
 ): PostureAnalysisResult {
   const defaultResult: PostureAnalysisResult = {
     score: 0,
@@ -180,8 +184,8 @@ export function analyzePosture(
     message: "No pose detected",
     details: {
       headHeight: 0,
-      headHeightRatio: 1,
-      shoulderWidthRatio: 1,
+      headHeightPercent: 50,
+      shoulderWidthPercent: 50,
       shoulderTilt: 0,
       headTilt: 0,
       spineDeviation: 0,
@@ -221,106 +225,66 @@ export function analyzePosture(
 
   const issues: string[] = [];
 
-  // Calculate measurements
+  // Calculate current measurements
   const shoulderMidX = (leftShoulder.x + rightShoulder.x) / 2;
   const shoulderMidY = (leftShoulder.y + rightShoulder.y) / 2;
   const shoulderWidth = Math.abs(leftShoulder.x - rightShoulder.x);
-
-  const earMidY = (leftEar.y + rightEar.y) / 2;
-  const eyeMidY = (leftEye.y + rightEye.y) / 2;
-
-  // ============================================
-  // METRIC 1: HEAD HEIGHT (Primary - 40% weight)
-  // ============================================
-  // This is THE key metric for detecting slouching from the front
-  // When you slouch, your head drops down toward your shoulders
-  
   const currentHeadHeight = shoulderMidY - nose.y;
-  
-  // Normalize by shoulder width for scale independence
+
+  // Normalize measurements by shoulder width for scale independence
   const normalizedHeadHeight = currentHeadHeight / Math.max(0.01, shoulderWidth);
-  
+
+  // ============================================
+  // METRIC 1: HEAD HEIGHT (Primary - 45% weight)
+  // ============================================
   let headHeightScore: number;
-  let headHeightRatio = 1;
+  let headHeightPercent: number;
   
-  if (baseline) {
-    // Compare to calibrated baseline
-    const baselineNormalizedHeight = baseline.headHeight / Math.max(0.01, baseline.shoulderWidth);
-    headHeightRatio = normalizedHeadHeight / Math.max(0.01, baselineNormalizedHeight);
+  if (calibration) {
+    // DUAL CALIBRATION: Map between bad and good posture
+    const goodNormalized = calibration.good.headHeight / Math.max(0.01, calibration.good.shoulderWidth);
+    const badNormalized = calibration.bad.headHeight / Math.max(0.01, calibration.bad.shoulderWidth);
     
-    // Score based on how close to baseline
-    // ratio < 1 means head has dropped (slouching)
-    // ratio = 1 means perfect match to baseline
-    // ratio > 1 means head is higher than baseline (possible but uncommon)
-    
-    if (headHeightRatio >= 0.95) {
-      headHeightScore = 100;
-    } else if (headHeightRatio >= 0.85) {
-      // 85-95% of baseline: score 70-100
-      headHeightScore = 70 + (headHeightRatio - 0.85) * 300;
-    } else if (headHeightRatio >= 0.70) {
-      // 70-85% of baseline: score 30-70
-      headHeightScore = 30 + (headHeightRatio - 0.70) * 267;
-    } else {
-      // Below 70% of baseline: score 0-30
-      headHeightScore = Math.max(0, headHeightRatio * 43);
-    }
+    headHeightPercent = mapToPercent(normalizedHeadHeight, badNormalized, goodNormalized);
+    headHeightScore = Math.round(headHeightPercent);
   } else {
-    // No baseline - use absolute thresholds
-    // Expected: head should be at least 0.4 shoulder-widths above shoulder line
-    // (typical range: 0.3-0.6 depending on camera angle and body proportions)
-    const expectedMinHeight = 0.25;
+    // No calibration - use absolute thresholds (less accurate)
+    const expectedGood = 0.45;
+    const expectedBad = 0.15;
     
-    if (normalizedHeadHeight >= 0.45) {
-      headHeightScore = 100;
-    } else if (normalizedHeadHeight >= 0.35) {
-      headHeightScore = 70 + (normalizedHeadHeight - 0.35) * 300;
-    } else if (normalizedHeadHeight >= expectedMinHeight) {
-      headHeightScore = 40 + (normalizedHeadHeight - expectedMinHeight) * 300;
-    } else if (normalizedHeadHeight >= 0.1) {
-      headHeightScore = (normalizedHeadHeight - 0.1) * 267;
-    } else {
-      headHeightScore = 0;
-    }
+    headHeightPercent = mapToPercent(normalizedHeadHeight, expectedBad, expectedGood);
+    headHeightScore = Math.round(headHeightPercent);
   }
 
-  headHeightScore = Math.round(Math.max(0, Math.min(100, headHeightScore)));
-
-  if (headHeightScore < 50) {
+  if (headHeightScore < 40) {
     issues.push("Sit up straighter - head dropping");
-  } else if (headHeightScore < 70) {
+  } else if (headHeightScore < 60) {
     issues.push("Lift your head up");
   }
 
   // ============================================
   // METRIC 2: SHOULDER WIDTH (20% weight)
   // ============================================
-  // When you slouch forward, shoulders tend to roll inward (narrower)
+  let shoulderWidthScore: number;
+  let shoulderWidthPercent: number;
   
-  let shoulderWidthScore = 100;
-  let shoulderWidthRatio = 1;
-  
-  if (baseline) {
-    shoulderWidthRatio = shoulderWidth / Math.max(0.01, baseline.shoulderWidth);
+  if (calibration) {
+    // When slouching, shoulders narrow. Map between bad (narrow) and good (wide)
+    shoulderWidthPercent = mapToPercent(
+      shoulderWidth, 
+      calibration.bad.shoulderWidth, 
+      calibration.good.shoulderWidth
+    );
+    shoulderWidthScore = Math.round(shoulderWidthPercent);
     
-    if (shoulderWidthRatio >= 0.95) {
-      shoulderWidthScore = 100;
-    } else if (shoulderWidthRatio >= 0.88) {
-      // 88-95%: score 60-100
-      shoulderWidthScore = 60 + (shoulderWidthRatio - 0.88) * 571;
-    } else if (shoulderWidthRatio >= 0.80) {
-      // 80-88%: score 20-60
-      shoulderWidthScore = 20 + (shoulderWidthRatio - 0.80) * 500;
-    } else {
-      shoulderWidthScore = Math.max(0, shoulderWidthRatio * 25);
-    }
-    
-    if (shoulderWidthScore < 60) {
+    if (shoulderWidthScore < 50) {
       issues.push("Shoulders rolling forward");
     }
+  } else {
+    // No baseline to compare against
+    shoulderWidthScore = 100;
+    shoulderWidthPercent = 100;
   }
-
-  shoulderWidthScore = Math.round(Math.max(0, Math.min(100, shoulderWidthScore)));
 
   // ============================================
   // METRIC 3: SHOULDER LEVEL (15% weight)
@@ -328,16 +292,15 @@ export function analyzePosture(
   const shoulderTilt = Math.abs(leftShoulder.y - rightShoulder.y);
   const normalizedShoulderTilt = shoulderTilt / Math.max(0.01, shoulderWidth);
   
-  // Threshold: 5% of shoulder width is acceptable, 15% is bad
   let shoulderLevelScore: number;
-  if (normalizedShoulderTilt <= 0.05) {
+  if (normalizedShoulderTilt <= 0.04) {
     shoulderLevelScore = 100;
-  } else if (normalizedShoulderTilt <= 0.10) {
-    shoulderLevelScore = 60 + (0.10 - normalizedShoulderTilt) * 800;
-  } else if (normalizedShoulderTilt <= 0.15) {
-    shoulderLevelScore = 20 + (0.15 - normalizedShoulderTilt) * 800;
+  } else if (normalizedShoulderTilt <= 0.08) {
+    shoulderLevelScore = 60 + (0.08 - normalizedShoulderTilt) * 1000;
+  } else if (normalizedShoulderTilt <= 0.12) {
+    shoulderLevelScore = 20 + (0.12 - normalizedShoulderTilt) * 1000;
   } else {
-    shoulderLevelScore = Math.max(0, 20 - (normalizedShoulderTilt - 0.15) * 200);
+    shoulderLevelScore = Math.max(0, 20 - (normalizedShoulderTilt - 0.12) * 200);
   }
 
   shoulderLevelScore = Math.round(Math.max(0, Math.min(100, shoulderLevelScore)));
@@ -358,10 +321,10 @@ export function analyzePosture(
   let headTiltScore: number;
   if (normalizedHeadTilt <= 0.03) {
     headTiltScore = 100;
-  } else if (normalizedHeadTilt <= 0.08) {
-    headTiltScore = 50 + (0.08 - normalizedHeadTilt) * 1000;
+  } else if (normalizedHeadTilt <= 0.07) {
+    headTiltScore = 50 + (0.07 - normalizedHeadTilt) * 1250;
   } else {
-    headTiltScore = Math.max(0, 50 - (normalizedHeadTilt - 0.08) * 500);
+    headTiltScore = Math.max(0, 50 - (normalizedHeadTilt - 0.07) * 600);
   }
 
   headTiltScore = Math.round(Math.max(0, Math.min(100, headTiltScore)));
@@ -371,13 +334,11 @@ export function analyzePosture(
   }
 
   // ============================================
-  // METRIC 5: SPINE ALIGNMENT (15% weight)
+  // METRIC 5: SPINE ALIGNMENT (10% weight)
   // ============================================
-  // Check vertical alignment: nose -> shoulders -> hips should be roughly vertical
   let spineAlignmentScore = 100;
   let spineDeviation = 0;
   
-  // Nose should be roughly centered above shoulders
   const noseCenterOffset = Math.abs(nose.x - shoulderMidX) / Math.max(0.01, shoulderWidth);
   
   if (isVisible(leftHip, 0.3) && isVisible(rightHip, 0.3)) {
@@ -390,10 +351,10 @@ export function analyzePosture(
 
   if (spineDeviation <= 0.05) {
     spineAlignmentScore = 100;
-  } else if (spineDeviation <= 0.12) {
-    spineAlignmentScore = 50 + (0.12 - spineDeviation) * 714;
+  } else if (spineDeviation <= 0.10) {
+    spineAlignmentScore = 50 + (0.10 - spineDeviation) * 1000;
   } else {
-    spineAlignmentScore = Math.max(0, 50 - (spineDeviation - 0.12) * 400);
+    spineAlignmentScore = Math.max(0, 50 - (spineDeviation - 0.10) * 500);
   }
 
   spineAlignmentScore = Math.round(Math.max(0, Math.min(100, spineAlignmentScore)));
@@ -406,12 +367,13 @@ export function analyzePosture(
   // COMBINED SCORE
   // ============================================
   // Head height is PRIMARY - it's the most reliable slouch indicator
+  // With dual calibration, this is extremely accurate
   const weights = {
-    headHeight: 0.40,      // Primary metric
-    shoulderWidth: 0.20,   // Good secondary indicator
-    shoulderLevel: 0.15,   // Posture quality indicator
+    headHeight: 0.45,      // Primary metric (boosted with calibration)
+    shoulderWidth: 0.20,   // Secondary indicator
+    shoulderLevel: 0.15,   // Posture quality
     headTilt: 0.10,        // Minor indicator
-    spineAlignment: 0.15,  // Overall alignment
+    spineAlignment: 0.10,  // Overall alignment
   };
 
   const weightedScore =
@@ -435,8 +397,8 @@ export function analyzePosture(
     message: getPostureMessage(finalScore, issues),
     details: {
       headHeight: normalizedHeadHeight,
-      headHeightRatio,
-      shoulderWidthRatio,
+      headHeightPercent,
+      shoulderWidthPercent,
       shoulderTilt: normalizedShoulderTilt,
       headTilt: normalizedHeadTilt,
       spineDeviation,
@@ -446,8 +408,7 @@ export function analyzePosture(
 }
 
 /**
- * Smooth posture score with FASTER response
- * Alpha of 0.5 means equal weight to current and previous
+ * Smooth posture score with fast response
  */
 export function smoothScore(
   currentScore: number,

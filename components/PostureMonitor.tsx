@@ -7,14 +7,16 @@ import {
   analyzePosture, 
   smoothScore, 
   smoothMetrics,
-  captureBaseline,
-  type BaselinePosture,
+  capturePostureMeasurement,
+  type PostureCalibration,
+  type PostureMeasurement,
   type PostureMetrics 
 } from "@/lib/postureAnalysis";
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 
 type CameraState = "idle" | "requesting" | "active" | "denied" | "error";
+type CalibrationStep = "idle" | "countdown-good" | "countdown-bad" | "complete";
 
 const defaultMetrics: PostureMetrics = {
   headHeightScore: 50,
@@ -22,6 +24,12 @@ const defaultMetrics: PostureMetrics = {
   shoulderLevelScore: 50,
   headTiltScore: 50,
   spineAlignmentScore: 50,
+};
+
+const CALIBRATION_MESSAGES = {
+  "countdown-good": "Sit up straight with your best posture...",
+  "countdown-bad": "Now slouch like you normally would when tired...",
+  "complete": "Calibration complete!",
 };
 
 export default function PostureMonitor() {
@@ -44,15 +52,17 @@ export default function PostureMonitor() {
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [showMetrics, setShowMetrics] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [baseline, setBaseline] = useState<BaselinePosture | null>(null);
-  const [isCalibrating, setIsCalibrating] = useState(false);
-  const [calibrationCountdown, setCalibrationCountdown] = useState<number | null>(null);
+  
+  // Calibration state
+  const [calibration, setCalibration] = useState<PostureCalibration | null>(null);
+  const [calibrationStep, setCalibrationStep] = useState<CalibrationStep>("idle");
+  const [calibrationCountdown, setCalibrationCountdown] = useState<number>(0);
+  const [goodPosture, setGoodPosture] = useState<PostureMeasurement | null>(null);
 
   // Initialize MediaPipe PoseLandmarker
   const initializePoseLandmarker = useCallback(async () => {
     if (poseLandmarkerRef.current) return;
 
-    // Prevent multiple simultaneous loading attempts (use ref for sync check)
     if (isLoadingRef.current) return;
 
     isLoadingRef.current = true;
@@ -63,7 +73,6 @@ export default function PostureMonitor() {
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
       );
 
-      // Try GPU first, fall back to CPU if it fails
       try {
         poseLandmarkerRef.current = await PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
@@ -112,16 +121,10 @@ export default function PostureMonitor() {
       });
 
       const video = videoRef.current;
-
-      // Store stream in ref to persist across re-renders
       streamRef.current = stream;
       video.srcObject = stream;
       video.muted = true;
-
-      // Start playback - don't wait for it
       video.play().catch(console.error);
-
-      // Set active immediately - detectPose already handles waiting for video readiness
       setCameraState("active");
     } catch (error) {
       console.error("Camera access error:", error);
@@ -135,33 +138,87 @@ export default function PostureMonitor() {
     }
   }, []);
 
-  // Calibration function
+  // Two-step calibration flow
   const startCalibration = useCallback(() => {
     if (!isDetecting) {
       setErrorMessage("Please ensure you are visible in the camera first");
       return;
     }
     
-    setIsCalibrating(true);
+    setErrorMessage(null);
+    setGoodPosture(null);
+    setCalibrationStep("countdown-good");
     setCalibrationCountdown(3);
     
-    // Countdown timer
-    const countdownInterval = setInterval(() => {
+    // Step 1: Capture good posture
+    const step1Interval = setInterval(() => {
       setCalibrationCountdown((prev) => {
-        if (prev === null || prev <= 1) {
-          clearInterval(countdownInterval);
-          // Capture baseline after countdown
+        if (prev <= 1) {
+          clearInterval(step1Interval);
+          
+          // Capture good posture measurement
           if (landmarksRef.current) {
-            const newBaseline = captureBaseline(landmarksRef.current);
-            if (newBaseline) {
-              setBaseline(newBaseline);
-              setMessage("Calibration complete!");
+            const measurement = capturePostureMeasurement(landmarksRef.current);
+            if (measurement) {
+              setGoodPosture(measurement);
+              
+              // Start step 2 after a brief pause
+              setTimeout(() => {
+                setCalibrationStep("countdown-bad");
+                setCalibrationCountdown(3);
+                
+                // Step 2: Capture bad posture
+                const step2Interval = setInterval(() => {
+                  setCalibrationCountdown((prev2) => {
+                    if (prev2 <= 1) {
+                      clearInterval(step2Interval);
+                      
+                      // Capture bad posture measurement
+                      if (landmarksRef.current) {
+                        const badMeasurement = capturePostureMeasurement(landmarksRef.current);
+                        if (badMeasurement && measurement) {
+                          // Validate that good posture is actually "better" than bad
+                          // Good posture should have higher head height
+                          const goodNorm = measurement.headHeight / measurement.shoulderWidth;
+                          const badNorm = badMeasurement.headHeight / badMeasurement.shoulderWidth;
+                          
+                          if (goodNorm > badNorm + 0.02) {
+                            // Valid calibration
+                            setCalibration({
+                              good: measurement,
+                              bad: badMeasurement,
+                            });
+                            setCalibrationStep("complete");
+                            setMessage("Calibration complete!");
+                            
+                            // Reset after showing success
+                            setTimeout(() => {
+                              setCalibrationStep("idle");
+                            }, 1500);
+                          } else {
+                            // Invalid - good posture wasn't better than bad
+                            setErrorMessage("Calibration failed: Make sure to sit up straight for good posture and slouch for bad posture");
+                            setCalibrationStep("idle");
+                            setGoodPosture(null);
+                          }
+                        } else {
+                          setErrorMessage("Calibration failed - ensure you're fully visible");
+                          setCalibrationStep("idle");
+                          setGoodPosture(null);
+                        }
+                      }
+                      return 0;
+                    }
+                    return prev2 - 1;
+                  });
+                }, 1000);
+              }, 500);
             } else {
               setErrorMessage("Calibration failed - ensure you're fully visible");
+              setCalibrationStep("idle");
             }
           }
-          setIsCalibrating(false);
-          return null;
+          return 0;
         }
         return prev - 1;
       });
@@ -170,12 +227,13 @@ export default function PostureMonitor() {
 
   // Clear calibration
   const clearCalibration = useCallback(() => {
-    setBaseline(null);
+    setCalibration(null);
+    setGoodPosture(null);
+    setCalibrationStep("idle");
   }, []);
 
   // Pose detection loop
   const detectPose = useCallback(() => {
-    // Re-attach stream if video lost its srcObject (React reconciliation can clear it)
     if (videoRef.current && streamRef.current && !videoRef.current.srcObject) {
       videoRef.current.srcObject = streamRef.current;
       videoRef.current.muted = true;
@@ -201,14 +259,10 @@ export default function PostureMonitor() {
       return;
     }
 
-    // Set canvas size to match video
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-
-    // Clear canvas
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Run pose detection
     const startTimeMs = performance.now();
     const results = poseLandmarkerRef.current.detectForVideo(video, startTimeMs);
 
@@ -217,8 +271,8 @@ export default function PostureMonitor() {
       landmarksRef.current = landmarks;
       setIsDetecting(true);
 
-      // Analyze posture with baseline if available
-      const analysis = analyzePosture(landmarks, baseline);
+      // Analyze posture with calibration if available
+      const analysis = analyzePosture(landmarks, calibration);
       const smoothedScore = smoothScore(analysis.score, lastScoreRef.current, 0.5);
       const smoothedMetrics = smoothMetrics(analysis.metrics, lastMetricsRef.current, 0.5);
       
@@ -228,8 +282,8 @@ export default function PostureMonitor() {
       setScore(smoothedScore);
       setMetrics(smoothedMetrics);
       
-      // Don't override calibration message immediately
-      if (!isCalibrating) {
+      // Don't override calibration messages
+      if (calibrationStep === "idle") {
         setMessage(analysis.message);
       }
 
@@ -237,14 +291,12 @@ export default function PostureMonitor() {
       if (showSkeleton && results.landmarks[0]) {
         const drawingUtils = new DrawingUtils(ctx);
         
-        // Draw connections
         drawingUtils.drawConnectors(
           results.landmarks[0],
           PoseLandmarker.POSE_CONNECTIONS,
           { color: "rgba(255, 255, 255, 0.3)", lineWidth: 2 }
         );
         
-        // Draw landmarks
         drawingUtils.drawLandmarks(results.landmarks[0], {
           color: "rgba(139, 92, 246, 0.8)",
           lineWidth: 1,
@@ -258,7 +310,7 @@ export default function PostureMonitor() {
     }
 
     animationFrameRef.current = requestAnimationFrame(detectPose);
-  }, [showSkeleton, baseline, isCalibrating]);
+  }, [showSkeleton, calibration, calibrationStep]);
 
   // Start monitoring
   const startMonitoring = useCallback(async () => {
@@ -269,14 +321,12 @@ export default function PostureMonitor() {
   // Start detection loop when camera is active
   useEffect(() => {
     if (cameraState === "active" && poseLandmarkerRef.current) {
-      // Check if stream is still active (handles React Strict Mode remounts)
       const video = videoRef.current;
       const stream = video?.srcObject as MediaStream | null;
       const tracks = stream?.getVideoTracks() || [];
       const hasLiveTrack = tracks.some(track => track.readyState === "live");
 
       if (!stream || !hasLiveTrack) {
-        // Stream is dead (killed by Strict Mode cleanup), restart camera
         startCamera();
         return;
       }
@@ -324,6 +374,8 @@ export default function PostureMonitor() {
     </div>
   );
 
+  const isCalibrating = calibrationStep !== "idle" && calibrationStep !== "complete";
+
   return (
     <div className="flex flex-col items-center justify-center min-h-screen p-6 gap-8">
       {/* Header */}
@@ -334,8 +386,8 @@ export default function PostureMonitor() {
         <p className="text-gray-400 mt-2">Real-time posture monitoring</p>
       </header>
 
-      {/* Gauge - only show when camera is active */}
-      {cameraState === "active" && (
+      {/* Gauge - only show when camera is active and not calibrating */}
+      {cameraState === "active" && !isCalibrating && (
         <div className="animate-in fade-in slide-in-from-top-4 duration-500">
           <PostureGauge score={score} size={220} />
         </div>
@@ -358,23 +410,68 @@ export default function PostureMonitor() {
           className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1] pointer-events-none"
         />
 
-        {/* Calibration overlay */}
-        {isCalibrating && calibrationCountdown !== null && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm z-10">
-            <div className="text-8xl font-bold text-emerald-400 animate-pulse">
+        {/* Calibration overlay - Step 1: Good posture */}
+        {calibrationStep === "countdown-good" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">1</div>
+              <div className="w-8 h-1 bg-gray-600 rounded" />
+              <div className="w-8 h-8 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 font-bold">2</div>
+            </div>
+            <div className="text-8xl font-bold text-emerald-400 animate-pulse mb-4">
               {calibrationCountdown}
             </div>
-            <p className="text-white mt-4 text-lg">Hold your best posture...</p>
+            <p className="text-white text-lg font-medium text-center px-4">
+              {CALIBRATION_MESSAGES["countdown-good"]}
+            </p>
+            <p className="text-emerald-400 text-sm mt-2">✓ Good posture</p>
+          </div>
+        )}
+
+        {/* Calibration overlay - Step 2: Bad posture */}
+        {calibrationStep === "countdown-bad" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
+              <div className="w-8 h-1 bg-emerald-500 rounded" />
+              <div className="w-8 h-8 rounded-full bg-amber-500 flex items-center justify-center text-white font-bold">2</div>
+            </div>
+            <div className="text-8xl font-bold text-amber-400 animate-pulse mb-4">
+              {calibrationCountdown}
+            </div>
+            <p className="text-white text-lg font-medium text-center px-4">
+              {CALIBRATION_MESSAGES["countdown-bad"]}
+            </p>
+            <p className="text-amber-400 text-sm mt-2">😴 Slouched posture</p>
+          </div>
+        )}
+
+        {/* Calibration complete overlay */}
+        {calibrationStep === "complete" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm z-10">
+            <div className="w-20 h-20 rounded-full bg-emerald-500/20 flex items-center justify-center mb-4 animate-in zoom-in duration-300">
+              <svg className="w-12 h-12 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <p className="text-emerald-400 text-xl font-medium">
+              {CALIBRATION_MESSAGES["complete"]}
+            </p>
+            <p className="text-gray-400 text-sm mt-2">Your posture range has been recorded</p>
           </div>
         )}
 
         {/* Posture feedback overlay */}
-        {cameraState === "active" && !isCalibrating && (
+        {cameraState === "active" && calibrationStep === "idle" && (
           <PostureOverlay score={score} message={message} isDetecting={isDetecting} />
         )}
 
         {/* Calibration indicator */}
-        {baseline && cameraState === "active" && (
+        {calibration && cameraState === "active" && calibrationStep === "idle" && (
           <div className="absolute top-4 right-4 flex items-center gap-2 px-3 py-1.5 bg-emerald-500/20 border border-emerald-500/40 rounded-full">
             <div className="w-2 h-2 bg-emerald-400 rounded-full" />
             <span className="text-emerald-400 text-xs font-medium">Calibrated</span>
@@ -456,10 +553,26 @@ export default function PostureMonitor() {
         )}
       </div>
 
+      {/* Error message toast */}
+      {errorMessage && cameraState === "active" && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-3 bg-red-500/20 border border-red-500/40 rounded-lg text-red-400 text-sm max-w-md text-center animate-in slide-in-from-bottom-4 duration-300">
+          {errorMessage}
+          <button 
+            onClick={() => setErrorMessage(null)}
+            className="ml-3 text-red-300 hover:text-red-200"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Metrics panel - collapsible */}
-      {cameraState === "active" && showMetrics && (
+      {cameraState === "active" && showMetrics && calibrationStep === "idle" && (
         <div className="w-full max-w-2xl p-4 bg-gray-900/50 backdrop-blur-sm border border-white/10 rounded-xl animate-in fade-in slide-in-from-top-2 duration-300">
-          <h3 className="text-sm font-medium text-gray-300 mb-3">Posture Metrics</h3>
+          <h3 className="text-sm font-medium text-gray-300 mb-3">
+            Posture Metrics
+            {calibration && <span className="text-emerald-400 ml-2 text-xs">(calibrated)</span>}
+          </h3>
           <div className="space-y-2">
             <MetricBar label="Head Height" value={metrics.headHeightScore} />
             <MetricBar label="Shoulder Width" value={metrics.shoulderWidthScore} />
@@ -471,29 +584,38 @@ export default function PostureMonitor() {
       )}
 
       {/* Controls */}
-      {cameraState === "active" && (
+      {cameraState === "active" && calibrationStep === "idle" && (
         <div className="flex flex-col items-center gap-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
           {/* Primary controls */}
           <div className="flex items-center gap-4">
             {/* Calibrate button */}
             <button
-              onClick={baseline ? clearCalibration : startCalibration}
-              disabled={isCalibrating || !isDetecting}
+              onClick={calibration ? clearCalibration : startCalibration}
+              disabled={!isDetecting}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all ${
-                baseline
+                calibration
                   ? "bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 border border-amber-500/40"
                   : "bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 border border-emerald-500/40"
               } disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
+                {calibration ? (
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                  />
+                ) : (
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                  />
+                )}
               </svg>
-              {baseline ? "Reset Calibration" : "Calibrate"}
+              {calibration ? "Recalibrate" : "Calibrate"}
             </button>
           </div>
 
@@ -543,8 +665,10 @@ export default function PostureMonitor() {
       {/* Tips */}
       <div className="text-center text-gray-500 text-sm max-w-md">
         <p>
-          Sit facing the camera with your shoulders visible. 
-          {!baseline && cameraState === "active" && " Calibrate for personalized tracking."}
+          {!calibration && cameraState === "active" 
+            ? "Calibrate for accurate, personalized posture tracking."
+            : "Sit facing the camera with your shoulders visible."
+          }
         </p>
       </div>
     </div>
