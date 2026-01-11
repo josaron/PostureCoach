@@ -129,29 +129,29 @@ export default function PostureMonitor() {
     }
   }, []);
 
-  // Calculate dynamic zoom to frame the user's torso
+  // Calculate dynamic zoom to frame head and shoulders
   const calculateZoom = useCallback((landmarks: NormalizedLandmark[]) => {
-    // Key landmarks for framing
+    // Key landmarks for framing (head and shoulders only)
     const nose = landmarks[0];
+    const leftEar = landmarks[7];
+    const rightEar = landmarks[8];
     const leftShoulder = landmarks[11];
     const rightShoulder = landmarks[12];
-    const leftHip = landmarks[23];
-    const rightHip = landmarks[24];
 
     // Check if we have enough visible landmarks
     const shoulderVis = Math.min(leftShoulder.visibility ?? 0, rightShoulder.visibility ?? 0);
-    const hipVis = Math.min(leftHip.visibility ?? 0, rightHip.visibility ?? 0);
     
     if (shoulderVis < 0.3) {
       // Not enough visibility, use default zoom
       return null;
     }
 
-    // Calculate bounding box of the body
+    // Calculate bounding box from head and shoulders
     const points = [nose, leftShoulder, rightShoulder];
-    if (hipVis > 0.3) {
-      points.push(leftHip, rightHip);
-    }
+    
+    // Include ears if visible (helps with side view)
+    if ((leftEar.visibility ?? 0) > 0.3) points.push(leftEar);
+    if ((rightEar.visibility ?? 0) > 0.3) points.push(rightEar);
 
     const xs = points.map(p => p.x);
     const ys = points.map(p => p.y);
@@ -161,14 +161,19 @@ export default function PostureMonitor() {
     let minY = Math.min(...ys);
     let maxY = Math.max(...ys);
 
-    // Add padding (25% on each side)
-    const paddingX = (maxX - minX) * 0.25;
-    const paddingY = (maxY - minY) * 0.25;
+    // Calculate the head-shoulder region height
+    const regionHeight = maxY - minY;
+    const regionWidth = maxX - minX;
+
+    // Add padding: 30% sides, 20% above head, 50% below shoulders (for chest)
+    const paddingX = regionWidth * 0.30;
+    const paddingTop = regionHeight * 0.20;
+    const paddingBottom = regionHeight * 0.50; // Extra space for chest/torso
     
     minX = Math.max(0, minX - paddingX);
     maxX = Math.min(1, maxX + paddingX);
-    minY = Math.max(0, minY - paddingY);
-    maxY = Math.min(1, maxY + paddingY);
+    minY = Math.max(0, minY - paddingTop);
+    maxY = Math.min(1, maxY + paddingBottom);
 
     // Calculate center point (as percentage)
     const centerX = (minX + maxX) / 2 * 100;
@@ -178,16 +183,16 @@ export default function PostureMonitor() {
     const bodyWidth = maxX - minX;
     const bodyHeight = maxY - minY;
     
-    // We want the body to fill about 80% of the frame
-    const targetFill = 0.8;
+    // Less aggressive zoom - fill about 55% of the frame
+    const targetFill = 0.55;
     const scaleX = targetFill / bodyWidth;
     const scaleY = targetFill / bodyHeight;
     
     // Use the smaller scale to ensure everything fits
     let scale = Math.min(scaleX, scaleY);
     
-    // Clamp scale to reasonable limits
-    scale = Math.max(1, Math.min(2.5, scale));
+    // Clamp scale: min 1x, max 1.5x (less aggressive than before)
+    scale = Math.max(1, Math.min(1.5, scale));
 
     return { scale, originX: centerX, originY: centerY };
   }, []);
