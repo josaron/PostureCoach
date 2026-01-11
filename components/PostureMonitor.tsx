@@ -135,7 +135,7 @@ export default function PostureMonitor() {
       console.error("Camera access error:", error);
       if ((error as Error).name === "NotAllowedError") {
         setCameraState("denied");
-        setErrorMessage("Camera access denied. Please allow camera access to use PosturePro.");
+        setErrorMessage("Camera access denied. Please allow camera access to use PostureCoach.");
       } else {
         setCameraState("error");
         setErrorMessage("Failed to access camera. Please ensure a camera is connected.");
@@ -400,7 +400,7 @@ export default function PostureMonitor() {
       {/* Header */}
       <header className="text-center shrink-0">
         <h1 className="text-2xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
-          PosturePro
+          PostureCoach
         </h1>
       </header>
 

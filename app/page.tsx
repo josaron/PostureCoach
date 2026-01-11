@@ -9,7 +9,7 @@ const PostureMonitor = dynamic(() => import("@/components/PostureMonitor"), {
     <div className="flex items-center justify-center min-h-screen">
       <div className="text-center">
         <div className="w-16 h-16 border-4 border-emerald-500/30 border-t-emerald-500 rounded-full animate-spin mx-auto mb-4" />
-        <p className="text-gray-400">Loading PosturePro...</p>
+        <p className="text-gray-400">Loading PostureCoach...</p>
       </div>
     </div>
   ),
