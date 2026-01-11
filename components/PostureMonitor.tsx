@@ -808,14 +808,14 @@ export default function PostureMonitor() {
   // Landscape layout: Video left, controls right
   if (isLandscape) {
     return (
-      <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-4 p-3">
-        {/* Left side - Video (constrained size: ~3-4 inches on desktop) */}
-        <div className="h-full max-h-[280px] aspect-[4/3] shrink-0">
+      <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-6 p-4">
+        {/* Left side - Video (~7 inches on desktop = ~530px) */}
+        <div className="h-full max-h-[400px] aspect-[4/3] shrink-0">
           {videoContainer}
         </div>
 
         {/* Right side - Sidebar */}
-        <div className="h-full flex flex-col items-center justify-center max-w-[280px]">
+        <div className="h-full flex flex-col items-center justify-center max-w-[320px]">
           {/* Header */}
           <header className="text-center shrink-0 mb-3">
             <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
@@ -833,7 +833,7 @@ export default function PostureMonitor() {
 
   // Portrait layout: Vertical stack
   return (
-    <div className="flex flex-col h-screen-safe w-full p-2 gap-2 overflow-hidden items-center justify-center">
+    <div className="flex flex-col h-screen-safe w-full p-3 gap-3 overflow-hidden items-center">
       {/* Header */}
       <header className="text-center shrink-0">
         <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
@@ -841,8 +841,8 @@ export default function PostureMonitor() {
         </h1>
       </header>
 
-      {/* Video container - 30% of viewport height on mobile */}
-      <div className="w-full max-w-[250px] aspect-[4/3] shrink-0">
+      {/* Video container - full width with margin */}
+      <div className="w-full aspect-[4/3] shrink-0">
         {videoContainer}
       </div>
 
