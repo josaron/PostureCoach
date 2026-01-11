@@ -841,8 +841,8 @@ export default function PostureMonitor() {
         </h1>
       </header>
 
-      {/* Video container - full width with margin */}
-      <div className="w-full aspect-[4/3] shrink-0">
+      {/* Video container - full width with margin, 3:4 aspect for portrait */}
+      <div className="w-full aspect-[3/4] shrink-0">
         {videoContainer}
       </div>
 
