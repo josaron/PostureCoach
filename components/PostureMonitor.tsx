@@ -805,25 +805,25 @@ export default function PostureMonitor() {
     </div>
   );
 
-  // Landscape layout: Video left, sidebar right
+  // Landscape layout: Video left, controls right
   if (isLandscape) {
     return (
-      <div className="flex h-screen-safe w-full overflow-hidden">
-        {/* Left column - Video (70%) */}
-        <div className="flex-[7] h-full p-2">
+      <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-4 p-3">
+        {/* Left side - Video (constrained size: ~3-4 inches on desktop) */}
+        <div className="h-full max-h-[280px] aspect-[4/3] shrink-0">
           {videoContainer}
         </div>
 
-        {/* Right column - Sidebar (30%) */}
-        <div className="flex-[3] h-full p-2 pl-0 flex flex-col min-w-[140px] max-w-[220px]">
+        {/* Right side - Sidebar */}
+        <div className="h-full flex flex-col items-center justify-center max-w-[280px]">
           {/* Header */}
-          <header className="text-center shrink-0 mb-2">
-            <h1 className="text-lg font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
+          <header className="text-center shrink-0 mb-3">
+            <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
               PostureCoach
             </h1>
           </header>
           
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div className="flex-1 min-h-0 flex items-center">
             {sidebarContent}
           </div>
         </div>
@@ -833,7 +833,7 @@ export default function PostureMonitor() {
 
   // Portrait layout: Vertical stack
   return (
-    <div className="flex flex-col h-screen-safe w-full p-2 gap-2 overflow-hidden">
+    <div className="flex flex-col h-screen-safe w-full p-2 gap-2 overflow-hidden items-center justify-center">
       {/* Header */}
       <header className="text-center shrink-0">
         <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
@@ -841,13 +841,13 @@ export default function PostureMonitor() {
         </h1>
       </header>
 
-      {/* Video container */}
-      <div className="flex-1 min-h-0">
+      {/* Video container - 30% of viewport height on mobile */}
+      <div className="w-full max-w-[250px] aspect-[4/3] shrink-0">
         {videoContainer}
       </div>
 
       {/* Bottom section with gauge and controls */}
-      <div className="shrink-0">
+      <div className="shrink-0 flex-1 flex items-center">
         {sidebarContent}
       </div>
     </div>
