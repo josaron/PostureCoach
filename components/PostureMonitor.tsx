@@ -129,8 +129,8 @@ export default function PostureMonitor() {
     }
   }, []);
 
-  // Calculate dynamic zoom to frame head and shoulders
-  const calculateZoom = useCallback((landmarks: NormalizedLandmark[]) => {
+  // Calculate dynamic zoom to frame head and shoulders (angle-aware)
+  const calculateZoom = useCallback((landmarks: NormalizedLandmark[], angle: ViewingAngle) => {
     // Key landmarks for framing (head and shoulders only)
     const nose = landmarks[0];
     const leftEar = landmarks[7];
@@ -139,19 +139,26 @@ export default function PostureMonitor() {
     const rightShoulder = landmarks[12];
 
     // Check if we have enough visible landmarks
-    const shoulderVis = Math.min(leftShoulder.visibility ?? 0, rightShoulder.visibility ?? 0);
+    const leftShoulderVis = leftShoulder.visibility ?? 0;
+    const rightShoulderVis = rightShoulder.visibility ?? 0;
     
-    if (shoulderVis < 0.3) {
+    if (leftShoulderVis < 0.2 && rightShoulderVis < 0.2) {
       // Not enough visibility, use default zoom
       return null;
     }
 
+    const isSideView = angle === "left-side" || angle === "right-side";
+
     // Calculate bounding box from head and shoulders
-    const points = [nose, leftShoulder, rightShoulder];
+    const points = [nose];
     
-    // Include ears if visible (helps with side view)
-    if ((leftEar.visibility ?? 0) > 0.3) points.push(leftEar);
-    if ((rightEar.visibility ?? 0) > 0.3) points.push(rightEar);
+    // Always include visible shoulders
+    if (leftShoulderVis > 0.2) points.push(leftShoulder);
+    if (rightShoulderVis > 0.2) points.push(rightShoulder);
+    
+    // Include ears if visible (especially important for side view)
+    if ((leftEar.visibility ?? 0) > 0.2) points.push(leftEar);
+    if ((rightEar.visibility ?? 0) > 0.2) points.push(rightEar);
 
     const xs = points.map(p => p.x);
     const ys = points.map(p => p.y);
@@ -161,19 +168,33 @@ export default function PostureMonitor() {
     let minY = Math.min(...ys);
     let maxY = Math.max(...ys);
 
-    // Calculate the head-shoulder region height
+    // Calculate the region dimensions
     const regionHeight = maxY - minY;
     const regionWidth = maxX - minX;
 
-    // Add padding: 30% sides, 20% above head, 50% below shoulders (for chest)
-    const paddingX = regionWidth * 0.30;
-    const paddingTop = regionHeight * 0.20;
-    const paddingBottom = regionHeight * 0.50; // Extra space for chest/torso
-    
-    minX = Math.max(0, minX - paddingX);
-    maxX = Math.min(1, maxX + paddingX);
-    minY = Math.max(0, minY - paddingTop);
-    maxY = Math.min(1, maxY + paddingBottom);
+    if (isSideView) {
+      // SIDE VIEW: Taller framing, less horizontal padding needed
+      // Body is narrow from side, prioritize vertical space for spine alignment
+      const paddingX = regionWidth * 0.50;  // More padding since body is narrow
+      const paddingTop = regionHeight * 0.25;
+      const paddingBottom = regionHeight * 0.60; // Extra space for torso
+      
+      minX = Math.max(0, minX - paddingX);
+      maxX = Math.min(1, maxX + paddingX);
+      minY = Math.max(0, minY - paddingTop);
+      maxY = Math.min(1, maxY + paddingBottom);
+    } else {
+      // FRONT VIEW: Wide framing to capture full shoulder width
+      // Prioritize horizontal space - never crop shoulders
+      const paddingX = regionWidth * 0.20;  // Modest padding, shoulders should fill width
+      const paddingTop = regionHeight * 0.15;
+      const paddingBottom = regionHeight * 0.40; // Space for chest
+      
+      minX = Math.max(0, minX - paddingX);
+      maxX = Math.min(1, maxX + paddingX);
+      minY = Math.max(0, minY - paddingTop);
+      maxY = Math.min(1, maxY + paddingBottom);
+    }
 
     // Calculate center point (as percentage)
     const centerX = (minX + maxX) / 2 * 100;
@@ -183,16 +204,28 @@ export default function PostureMonitor() {
     const bodyWidth = maxX - minX;
     const bodyHeight = maxY - minY;
     
-    // Less aggressive zoom - fill about 55% of the frame
-    const targetFill = 0.55;
+    // Different target fill based on view angle
+    // Front view: less zoom to ensure full shoulder width
+    // Side view: can zoom more since body is narrower
+    const targetFill = isSideView ? 0.60 : 0.50;
+    
     const scaleX = targetFill / bodyWidth;
     const scaleY = targetFill / bodyHeight;
     
-    // Use the smaller scale to ensure everything fits
-    let scale = Math.min(scaleX, scaleY);
+    // PRIORITIZE not cropping horizontally (shoulders)
+    // Use horizontal scale as the limit, allow more vertical zoom
+    let scale: number;
+    if (isSideView) {
+      // Side view: can use smaller of the two
+      scale = Math.min(scaleX, scaleY);
+    } else {
+      // Front view: prioritize horizontal fit (never crop shoulders)
+      scale = Math.min(scaleX, scaleY, scaleX); // scaleX is the hard limit
+    }
     
-    // Clamp scale: min 1x, max 1.5x (less aggressive than before)
-    scale = Math.max(1, Math.min(1.5, scale));
+    // Clamp scale: min 1x, max based on view
+    const maxScale = isSideView ? 1.6 : 1.3; // Less zoom for front view
+    scale = Math.max(1, Math.min(maxScale, scale));
 
     return { scale, originX: centerX, originY: centerY };
   }, []);
@@ -515,8 +548,8 @@ export default function PostureMonitor() {
       const currentAngle = detectViewingAngle(landmarks);
       setDetectedAngle(currentAngle);
 
-      // Calculate dynamic zoom to frame the torso
-      const newZoom = calculateZoom(landmarks);
+      // Calculate dynamic zoom to frame the torso (angle-aware)
+      const newZoom = calculateZoom(landmarks, currentAngle);
       if (newZoom) {
         const smoothedZoom = smoothZoom(newZoom, lastZoomRef.current, 0.15);
         lastZoomRef.current = smoothedZoom;
@@ -922,8 +955,8 @@ export default function PostureMonitor() {
   if (isLandscape) {
     return (
       <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-6 p-4">
-        {/* Left side - Video: 1:1 on mobile landscape, 3:4 on desktop (30% larger = 520px) */}
-        <div className={`h-full shrink-0 ${isMobileLandscape ? 'aspect-square max-h-[300px]' : 'aspect-[3/4] max-h-[520px]'}`}>
+        {/* Left side - Video: 3:4 on mobile landscape (side view), 4:3 on desktop (front view) */}
+        <div className={`h-full shrink-0 ${isMobileLandscape ? 'aspect-[3/4] max-h-[350px]' : 'aspect-[4/3] max-h-[480px]'}`}>
           {videoContainer}
         </div>
 
