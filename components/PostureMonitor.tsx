@@ -56,9 +56,6 @@ export default function PostureMonitor() {
   const hasAutoCalibrated = useRef(false);
   const frameCountRef = useRef<number>(0);
   const isMobileRef = useRef<boolean>(false);
-  
-  // Dynamic zoom refs for smooth transitions
-  const lastZoomRef = useRef({ scale: 1, originX: 50, originY: 50 });
 
   const [cameraState, setCameraState] = useState<CameraState>("idle");
   const [isModelLoading, setIsModelLoading] = useState(false);
@@ -80,9 +77,6 @@ export default function PostureMonitor() {
   const [calibratingAngle, setCalibratingAngle] = useState<ViewingAngle>("front");
   const [gaugeSize, setGaugeSize] = useState<number>(160);
   const [isLandscape, setIsLandscape] = useState<boolean>(false);
-  
-  // Dynamic zoom state for framing the user's torso
-  const [videoZoom, setVideoZoom] = useState({ scale: 1, originX: 50, originY: 50 });
 
   // Detect orientation and responsive sizing
   useEffect(() => {
@@ -127,120 +121,6 @@ export default function PostureMonitor() {
         window.removeEventListener("orientationchange", updateResponsiveSettings);
       };
     }
-  }, []);
-
-  // Calculate dynamic zoom to frame head and shoulders (angle-aware)
-  const calculateZoom = useCallback((landmarks: NormalizedLandmark[], angle: ViewingAngle) => {
-    // Key landmarks for framing (head and shoulders only)
-    const nose = landmarks[0];
-    const leftEar = landmarks[7];
-    const rightEar = landmarks[8];
-    const leftShoulder = landmarks[11];
-    const rightShoulder = landmarks[12];
-
-    // Check if we have enough visible landmarks
-    const leftShoulderVis = leftShoulder.visibility ?? 0;
-    const rightShoulderVis = rightShoulder.visibility ?? 0;
-    
-    if (leftShoulderVis < 0.2 && rightShoulderVis < 0.2) {
-      // Not enough visibility, use default zoom
-      return null;
-    }
-
-    const isSideView = angle === "left-side" || angle === "right-side";
-
-    // Calculate bounding box from head and shoulders
-    const points = [nose];
-    
-    // Always include visible shoulders
-    if (leftShoulderVis > 0.2) points.push(leftShoulder);
-    if (rightShoulderVis > 0.2) points.push(rightShoulder);
-    
-    // Include ears if visible (especially important for side view)
-    if ((leftEar.visibility ?? 0) > 0.2) points.push(leftEar);
-    if ((rightEar.visibility ?? 0) > 0.2) points.push(rightEar);
-
-    const xs = points.map(p => p.x);
-    const ys = points.map(p => p.y);
-    
-    let minX = Math.min(...xs);
-    let maxX = Math.max(...xs);
-    let minY = Math.min(...ys);
-    let maxY = Math.max(...ys);
-
-    // Calculate the region dimensions
-    const regionHeight = maxY - minY;
-    const regionWidth = maxX - minX;
-
-    if (isSideView) {
-      // SIDE VIEW: Taller framing, less horizontal padding needed
-      // Body is narrow from side, prioritize vertical space for spine alignment
-      const paddingX = regionWidth * 0.50;  // More padding since body is narrow
-      const paddingTop = regionHeight * 0.25;
-      const paddingBottom = regionHeight * 0.60; // Extra space for torso
-      
-      minX = Math.max(0, minX - paddingX);
-      maxX = Math.min(1, maxX + paddingX);
-      minY = Math.max(0, minY - paddingTop);
-      maxY = Math.min(1, maxY + paddingBottom);
-    } else {
-      // FRONT VIEW: Wide framing to capture full shoulder width
-      // Prioritize horizontal space - never crop shoulders
-      const paddingX = regionWidth * 0.20;  // Modest padding, shoulders should fill width
-      const paddingTop = regionHeight * 0.15;
-      const paddingBottom = regionHeight * 0.40; // Space for chest
-      
-      minX = Math.max(0, minX - paddingX);
-      maxX = Math.min(1, maxX + paddingX);
-      minY = Math.max(0, minY - paddingTop);
-      maxY = Math.min(1, maxY + paddingBottom);
-    }
-
-    // Calculate center point (as percentage)
-    const centerX = (minX + maxX) / 2 * 100;
-    const centerY = (minY + maxY) / 2 * 100;
-
-    // Calculate scale (how much to zoom in)
-    const bodyWidth = maxX - minX;
-    const bodyHeight = maxY - minY;
-    
-    // Different target fill based on view angle
-    // Front view: less zoom to ensure full shoulder width
-    // Side view: can zoom more since body is narrower
-    const targetFill = isSideView ? 0.60 : 0.50;
-    
-    const scaleX = targetFill / bodyWidth;
-    const scaleY = targetFill / bodyHeight;
-    
-    // PRIORITIZE not cropping horizontally (shoulders)
-    // Use horizontal scale as the limit, allow more vertical zoom
-    let scale: number;
-    if (isSideView) {
-      // Side view: can use smaller of the two
-      scale = Math.min(scaleX, scaleY);
-    } else {
-      // Front view: prioritize horizontal fit (never crop shoulders)
-      scale = Math.min(scaleX, scaleY, scaleX); // scaleX is the hard limit
-    }
-    
-    // Clamp scale: min 1x, max based on view
-    const maxScale = isSideView ? 1.6 : 1.3; // Less zoom for front view
-    scale = Math.max(1, Math.min(maxScale, scale));
-
-    return { scale, originX: centerX, originY: centerY };
-  }, []);
-
-  // Smooth zoom values to avoid jitter
-  const smoothZoom = useCallback((
-    current: { scale: number; originX: number; originY: number },
-    previous: { scale: number; originX: number; originY: number },
-    alpha: number = 0.15
-  ) => {
-    return {
-      scale: alpha * current.scale + (1 - alpha) * previous.scale,
-      originX: alpha * current.originX + (1 - alpha) * previous.originX,
-      originY: alpha * current.originY + (1 - alpha) * previous.originY,
-    };
   }, []);
 
   // Initialize MediaPipe PoseLandmarker
@@ -548,14 +428,6 @@ export default function PostureMonitor() {
       const currentAngle = detectViewingAngle(landmarks);
       setDetectedAngle(currentAngle);
 
-      // Calculate dynamic zoom to frame the torso (angle-aware)
-      const newZoom = calculateZoom(landmarks, currentAngle);
-      if (newZoom) {
-        const smoothedZoom = smoothZoom(newZoom, lastZoomRef.current, 0.15);
-        lastZoomRef.current = smoothedZoom;
-        setVideoZoom(smoothedZoom);
-      }
-
       // Analyze posture with calibration if available
       const analysis = analyzePosture(landmarks, calibration);
       const smoothedScore = smoothScore(analysis.score, lastScoreRef.current, 0.5);
@@ -592,16 +464,10 @@ export default function PostureMonitor() {
       setIsDetecting(false);
       landmarksRef.current = null;
       setMessage("Position yourself in the camera view");
-      
-      // Reset zoom when no detection
-      const resetZoom = { scale: 1, originX: 50, originY: 50 };
-      const smoothedReset = smoothZoom(resetZoom, lastZoomRef.current, 0.1);
-      lastZoomRef.current = smoothedReset;
-      setVideoZoom(smoothedReset);
     }
 
     animationFrameRef.current = requestAnimationFrame(detectPose);
-  }, [showSkeleton, calibration, calibrationStep, calculateZoom, smoothZoom]);
+  }, [showSkeleton, calibration, calibrationStep]);
 
   // Start monitoring
   const startMonitoring = useCallback(async () => {
@@ -679,31 +545,22 @@ export default function PostureMonitor() {
 
   const isCalibrating = calibrationStep !== "idle" && calibrationStep !== "complete" && calibrationStep !== "failed";
 
-  // Video zoom transform style
-  const zoomStyle = {
-    transform: `scaleX(-1) scale(${videoZoom.scale})`,
-    transformOrigin: `${videoZoom.originX}% ${videoZoom.originY}%`,
-    transition: 'transform 0.1s ease-out, transform-origin 0.1s ease-out',
-  };
-
   // Video container with overlays (shared between layouts)
   const videoContainer = (
     <div className="relative w-full h-full rounded-2xl overflow-hidden bg-gray-900/50 backdrop-blur-sm border border-white/10">
-      {/* Video element with dynamic zoom */}
+      {/* Video element */}
       <video
         ref={videoRef}
-        className="absolute inset-0 w-full h-full object-cover"
-        style={zoomStyle}
+        className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]"
         autoPlay
         playsInline
         muted
       />
 
-      {/* Canvas overlay for skeleton with matching zoom */}
+      {/* Canvas overlay for skeleton */}
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-        style={zoomStyle}
+        className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1] pointer-events-none"
       />
 
       {/* Calibration overlay - Step 1: Good posture */}
