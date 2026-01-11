@@ -809,8 +809,8 @@ export default function PostureMonitor() {
   if (isLandscape) {
     return (
       <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-6 p-4">
-        {/* Left side - Video (~7 inches on desktop = ~530px) */}
-        <div className="h-full max-h-[400px] aspect-[4/3] shrink-0">
+        {/* Left side - Video (~7 inches on desktop), 3:4 aspect ratio */}
+        <div className="h-full max-h-[400px] aspect-[3/4] shrink-0">
           {videoContainer}
         </div>
 
