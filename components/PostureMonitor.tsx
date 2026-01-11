@@ -8,9 +8,13 @@ import {
   smoothScore, 
   smoothMetrics,
   capturePostureMeasurement,
+  captureSidePostureMeasurement,
+  detectViewingAngle,
   type PostureCalibration,
   type PostureMeasurement,
-  type PostureMetrics 
+  type SidePostureMeasurement,
+  type PostureMetrics,
+  type ViewingAngle
 } from "@/lib/postureAnalysis";
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
@@ -29,12 +33,15 @@ const defaultMetrics: PostureMetrics = {
 const CALIBRATION_MESSAGES = {
   "waiting": "Get ready to calibrate...",
   "countdown-good": "Sit up straight with your best posture",
+  "countdown-good-side": "Stand/sit with your best side posture",
   "countdown-bad": "Now slouch like you normally would when tired",
+  "countdown-bad-side": "Now slouch forward like you normally would",
   "complete": "Calibration complete!",
   "failed": "Calibration failed",
 };
 
-const COUNTDOWN_SECONDS = 5;
+// Longer countdown for mobile to allow positioning
+const COUNTDOWN_SECONDS = 7;
 
 export default function PostureMonitor() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -47,6 +54,8 @@ export default function PostureMonitor() {
   const streamRef = useRef<MediaStream | null>(null);
   const landmarksRef = useRef<NormalizedLandmark[] | null>(null);
   const hasAutoCalibrated = useRef(false);
+  const frameCountRef = useRef<number>(0);
+  const isMobileRef = useRef<boolean>(false);
 
   const [cameraState, setCameraState] = useState<CameraState>("idle");
   const [isModelLoading, setIsModelLoading] = useState(false);
@@ -63,6 +72,35 @@ export default function PostureMonitor() {
   const [calibrationStep, setCalibrationStep] = useState<CalibrationStep>("idle");
   const [calibrationCountdown, setCalibrationCountdown] = useState<number>(0);
   const [goodPosture, setGoodPosture] = useState<PostureMeasurement | null>(null);
+  const [goodSidePosture, setGoodSidePosture] = useState<SidePostureMeasurement | null>(null);
+  const [detectedAngle, setDetectedAngle] = useState<ViewingAngle>("unknown");
+  const [calibratingAngle, setCalibratingAngle] = useState<ViewingAngle>("front");
+  const [gaugeSize, setGaugeSize] = useState<number>(160);
+
+  // Detect mobile device for performance throttling and responsive sizing
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const updateResponsiveSettings = () => {
+        const width = window.innerWidth;
+        isMobileRef.current = width <= 768;
+        
+        // Set gauge size based on screen width
+        if (width < 380) {
+          setGaugeSize(110);
+        } else if (width < 480) {
+          setGaugeSize(130);
+        } else if (width < 768) {
+          setGaugeSize(140);
+        } else {
+          setGaugeSize(160);
+        }
+      };
+
+      updateResponsiveSettings();
+      window.addEventListener("resize", updateResponsiveSettings);
+      return () => window.removeEventListener("resize", updateResponsiveSettings);
+    }
+  }, []);
 
   // Initialize MediaPipe PoseLandmarker
   const initializePoseLandmarker = useCallback(async () => {
@@ -119,9 +157,10 @@ export default function PostureMonitor() {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
+          width: { ideal: 1280, min: 480 },
+          height: { ideal: 720, min: 360 },
           facingMode: "user",
+          frameRate: { ideal: 30, max: 30 },
         },
       });
 
@@ -147,6 +186,15 @@ export default function PostureMonitor() {
   const runCalibration = useCallback(() => {
     setErrorMessage(null);
     setGoodPosture(null);
+    setGoodSidePosture(null);
+    
+    // Detect current angle to determine calibration type
+    const currentAngle = landmarksRef.current 
+      ? detectViewingAngle(landmarksRef.current) 
+      : "front";
+    const isSideView = currentAngle === "left-side" || currentAngle === "right-side";
+    setCalibratingAngle(currentAngle);
+    
     setCalibrationStep("countdown-good");
     setCalibrationCountdown(COUNTDOWN_SECONDS);
     
@@ -156,65 +204,134 @@ export default function PostureMonitor() {
         if (prev <= 1) {
           clearInterval(step1Interval);
           
-          // Capture good posture measurement
+          // Capture good posture measurement based on angle
           if (landmarksRef.current) {
-            const measurement = capturePostureMeasurement(landmarksRef.current);
-            if (measurement) {
-              setGoodPosture(measurement);
-              
-              // Start step 2 after a brief pause
-              setTimeout(() => {
-                setCalibrationStep("countdown-bad");
-                setCalibrationCountdown(COUNTDOWN_SECONDS);
+            if (isSideView) {
+              // Side view calibration
+              const sideMeasurement = captureSidePostureMeasurement(
+                landmarksRef.current, 
+                currentAngle as "left-side" | "right-side"
+              );
+              if (sideMeasurement) {
+                setGoodSidePosture(sideMeasurement);
                 
-                // Step 2: Capture bad posture
-                const step2Interval = setInterval(() => {
-                  setCalibrationCountdown((prev2) => {
-                    if (prev2 <= 1) {
-                      clearInterval(step2Interval);
-                      
-                      // Capture bad posture measurement
-                      if (landmarksRef.current) {
-                        const badMeasurement = capturePostureMeasurement(landmarksRef.current);
-                        if (badMeasurement && measurement) {
-                          // Validate that good posture is actually "better" than bad
-                          const goodNorm = measurement.headHeight / measurement.shoulderWidth;
-                          const badNorm = badMeasurement.headHeight / badMeasurement.shoulderWidth;
-                          
-                          if (goodNorm > badNorm + 0.02) {
-                            // Valid calibration
-                            setCalibration({
-                              good: measurement,
-                              bad: badMeasurement,
-                            });
-                            setCalibrationStep("complete");
-                            setMessage("Calibration complete!");
+                // Start step 2 after a brief pause
+                setTimeout(() => {
+                  setCalibrationStep("countdown-bad");
+                  setCalibrationCountdown(COUNTDOWN_SECONDS);
+                  
+                  // Step 2: Capture bad side posture
+                  const step2Interval = setInterval(() => {
+                    setCalibrationCountdown((prev2) => {
+                      if (prev2 <= 1) {
+                        clearInterval(step2Interval);
+                        
+                        if (landmarksRef.current) {
+                          const badSideMeasurement = captureSidePostureMeasurement(
+                            landmarksRef.current,
+                            currentAngle as "left-side" | "right-side"
+                          );
+                          if (badSideMeasurement && sideMeasurement) {
+                            // Validate: good posture should have less forward head offset
+                            const goodOffset = Math.abs(sideMeasurement.forwardHeadOffset);
+                            const badOffset = Math.abs(badSideMeasurement.forwardHeadOffset);
                             
-                            // Reset after showing success
-                            setTimeout(() => {
-                              setCalibrationStep("idle");
-                            }, 1500);
+                            if (badOffset > goodOffset + 0.02 || sideMeasurement.spineAngle < badSideMeasurement.spineAngle) {
+                              // Valid side calibration
+                              setCalibration((prev) => ({
+                                ...prev,
+                                side: {
+                                  good: sideMeasurement,
+                                  bad: badSideMeasurement,
+                                },
+                              }));
+                              setCalibrationStep("complete");
+                              setMessage("Side calibration complete!");
+                              
+                              setTimeout(() => {
+                                setCalibrationStep("idle");
+                              }, 1500);
+                            } else {
+                              setErrorMessage("Make sure to stand straight for good posture, then slouch forward for bad posture.");
+                              setCalibrationStep("failed");
+                              setGoodSidePosture(null);
+                            }
                           } else {
-                            // Invalid - good posture wasn't better than bad
-                            setErrorMessage("Make sure to sit up straight for good posture, then slouch for bad posture. The difference must be noticeable.");
+                            setErrorMessage("Ensure your shoulder and ear are visible from the side.");
+                            setCalibrationStep("failed");
+                            setGoodSidePosture(null);
+                          }
+                        }
+                        return 0;
+                      }
+                      return prev2 - 1;
+                    });
+                  }, 1000);
+                }, 500);
+              } else {
+                setErrorMessage("Ensure your shoulder and ear are visible from the side.");
+                setCalibrationStep("failed");
+              }
+            } else {
+              // Front view calibration (existing logic)
+              const measurement = capturePostureMeasurement(landmarksRef.current);
+              if (measurement) {
+                setGoodPosture(measurement);
+                
+                // Start step 2 after a brief pause
+                setTimeout(() => {
+                  setCalibrationStep("countdown-bad");
+                  setCalibrationCountdown(COUNTDOWN_SECONDS);
+                  
+                  // Step 2: Capture bad posture
+                  const step2Interval = setInterval(() => {
+                    setCalibrationCountdown((prev2) => {
+                      if (prev2 <= 1) {
+                        clearInterval(step2Interval);
+                        
+                        if (landmarksRef.current) {
+                          const badMeasurement = capturePostureMeasurement(landmarksRef.current);
+                          if (badMeasurement && measurement) {
+                            // Validate that good posture is actually "better" than bad
+                            const goodNorm = measurement.headHeight / measurement.shoulderWidth;
+                            const badNorm = badMeasurement.headHeight / badMeasurement.shoulderWidth;
+                            
+                            if (goodNorm > badNorm + 0.02) {
+                              // Valid front calibration
+                              setCalibration((prev) => ({
+                                ...prev,
+                                front: {
+                                  good: measurement,
+                                  bad: badMeasurement,
+                                },
+                              }));
+                              setCalibrationStep("complete");
+                              setMessage("Front calibration complete!");
+                              
+                              setTimeout(() => {
+                                setCalibrationStep("idle");
+                              }, 1500);
+                            } else {
+                              setErrorMessage("Make sure to sit up straight for good posture, then slouch for bad posture. The difference must be noticeable.");
+                              setCalibrationStep("failed");
+                              setGoodPosture(null);
+                            }
+                          } else {
+                            setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
                             setCalibrationStep("failed");
                             setGoodPosture(null);
                           }
-                        } else {
-                          setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
-                          setCalibrationStep("failed");
-                          setGoodPosture(null);
                         }
+                        return 0;
                       }
-                      return 0;
-                    }
-                    return prev2 - 1;
-                  });
-                }, 1000);
-              }, 500);
-            } else {
-              setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
-              setCalibrationStep("failed");
+                      return prev2 - 1;
+                    });
+                  }, 1000);
+                }, 500);
+              } else {
+                setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
+                setCalibrationStep("failed");
+              }
             }
           }
           return 0;
@@ -257,6 +374,14 @@ export default function PostureMonitor() {
       return;
     }
 
+    // Frame throttling for mobile performance (process every 2nd frame)
+    frameCountRef.current++;
+    const frameSkip = isMobileRef.current ? 2 : 1;
+    if (frameCountRef.current % frameSkip !== 0) {
+      animationFrameRef.current = requestAnimationFrame(detectPose);
+      return;
+    }
+
     const video = videoRef.current;
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d");
@@ -277,6 +402,10 @@ export default function PostureMonitor() {
       const landmarks = results.landmarks[0] as NormalizedLandmark[];
       landmarksRef.current = landmarks;
       setIsDetecting(true);
+
+      // Detect and track viewing angle
+      const currentAngle = detectViewingAngle(landmarks);
+      setDetectedAngle(currentAngle);
 
       // Analyze posture with calibration if available
       const analysis = analyzePosture(landmarks, calibration);
@@ -396,7 +525,7 @@ export default function PostureMonitor() {
   const isCalibrating = calibrationStep !== "idle" && calibrationStep !== "complete" && calibrationStep !== "failed";
 
   return (
-    <div className="flex flex-col items-center justify-center h-screen p-4 gap-3 overflow-hidden">
+    <div className="flex flex-col items-center justify-center h-screen-safe p-4 sm:p-4 p-2 gap-3 sm:gap-3 gap-2 overflow-hidden">
       {/* Header */}
       <header className="text-center shrink-0">
         <h1 className="text-2xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
@@ -407,7 +536,7 @@ export default function PostureMonitor() {
       {/* Gauge - only show when camera is active and not calibrating */}
       {cameraState === "active" && !isCalibrating && calibrationStep !== "failed" && (
         <div className="shrink-0">
-          <PostureGauge score={score} size={160} />
+          <PostureGauge score={score} size={gaugeSize} />
         </div>
       )}
 
@@ -430,41 +559,61 @@ export default function PostureMonitor() {
 
         {/* Calibration overlay - Step 1: Good posture */}
         {calibrationStep === "countdown-good" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-6">
-            <div className="flex items-center gap-4 mb-6">
-              <div className="w-12 h-12 rounded-full bg-emerald-500 flex items-center justify-center text-white text-xl font-bold">1</div>
-              <div className="w-12 h-1 bg-gray-600 rounded" />
-              <div className="w-12 h-12 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 text-xl font-bold">2</div>
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-4 sm:p-6">
+            {/* Angle indicator */}
+            <div className="mb-4 px-3 py-1 bg-violet-500/20 border border-violet-500/40 rounded-full">
+              <span className="text-violet-400 text-sm font-medium">
+                {calibratingAngle === "front" ? "📷 Front View" : 
+                 calibratingAngle === "left-side" ? "👈 Left Side View" : 
+                 calibratingAngle === "right-side" ? "👉 Right Side View" : "📷 Calibrating"}
+              </span>
             </div>
-            <div className="text-9xl font-bold text-emerald-400 animate-pulse mb-6">
+            <div className="flex items-center gap-4 mb-4 sm:mb-6">
+              <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-emerald-500 flex items-center justify-center text-white text-lg sm:text-xl font-bold">1</div>
+              <div className="w-8 sm:w-12 h-1 bg-gray-600 rounded" />
+              <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-gray-600 flex items-center justify-center text-gray-400 text-lg sm:text-xl font-bold">2</div>
+            </div>
+            <div className="text-7xl sm:text-9xl font-bold text-emerald-400 animate-pulse mb-4 sm:mb-6">
               {calibrationCountdown}
             </div>
-            <p className="text-white text-2xl font-semibold text-center mb-2">
-              {CALIBRATION_MESSAGES["countdown-good"]}
+            <p className="text-white text-xl sm:text-2xl font-semibold text-center mb-2 px-4">
+              {calibratingAngle === "front" || calibratingAngle === "unknown" 
+                ? CALIBRATION_MESSAGES["countdown-good"]
+                : CALIBRATION_MESSAGES["countdown-good-side"]}
             </p>
-            <p className="text-emerald-400 text-xl mt-2">✓ Good posture</p>
+            <p className="text-emerald-400 text-lg sm:text-xl mt-2">✓ Good posture</p>
           </div>
         )}
 
         {/* Calibration overlay - Step 2: Bad posture */}
         {calibrationStep === "countdown-bad" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-6">
-            <div className="flex items-center gap-4 mb-6">
-              <div className="w-12 h-12 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
-                <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-4 sm:p-6">
+            {/* Angle indicator */}
+            <div className="mb-4 px-3 py-1 bg-violet-500/20 border border-violet-500/40 rounded-full">
+              <span className="text-violet-400 text-sm font-medium">
+                {calibratingAngle === "front" ? "📷 Front View" : 
+                 calibratingAngle === "left-side" ? "👈 Left Side View" : 
+                 calibratingAngle === "right-side" ? "👉 Right Side View" : "📷 Calibrating"}
+              </span>
+            </div>
+            <div className="flex items-center gap-4 mb-4 sm:mb-6">
+              <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-emerald-500 flex items-center justify-center text-white font-bold">
+                <svg className="w-5 h-5 sm:w-7 sm:h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <div className="w-12 h-1 bg-emerald-500 rounded" />
-              <div className="w-12 h-12 rounded-full bg-amber-500 flex items-center justify-center text-white text-xl font-bold">2</div>
+              <div className="w-8 sm:w-12 h-1 bg-emerald-500 rounded" />
+              <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-amber-500 flex items-center justify-center text-white text-lg sm:text-xl font-bold">2</div>
             </div>
-            <div className="text-9xl font-bold text-amber-400 animate-pulse mb-6">
+            <div className="text-7xl sm:text-9xl font-bold text-amber-400 animate-pulse mb-4 sm:mb-6">
               {calibrationCountdown}
             </div>
-            <p className="text-white text-2xl font-semibold text-center mb-2">
-              {CALIBRATION_MESSAGES["countdown-bad"]}
+            <p className="text-white text-xl sm:text-2xl font-semibold text-center mb-2 px-4">
+              {calibratingAngle === "front" || calibratingAngle === "unknown" 
+                ? CALIBRATION_MESSAGES["countdown-bad"]
+                : CALIBRATION_MESSAGES["countdown-bad-side"]}
             </p>
-            <p className="text-amber-400 text-xl mt-2">😴 Slouched posture</p>
+            <p className="text-amber-400 text-lg sm:text-xl mt-2">😴 Slouched posture</p>
           </div>
         )}
 
@@ -510,11 +659,27 @@ export default function PostureMonitor() {
           <PostureOverlay score={score} message={message} isDetecting={isDetecting} />
         )}
 
-        {/* Calibration indicator */}
-        {calibration && cameraState === "active" && calibrationStep === "idle" && (
-          <div className="absolute top-3 right-3 flex items-center gap-1.5 px-2 py-1 bg-emerald-500/20 border border-emerald-500/40 rounded-full">
-            <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
-            <span className="text-emerald-400 text-xs font-medium">Calibrated</span>
+        {/* Calibration indicator with angle info */}
+        {cameraState === "active" && calibrationStep === "idle" && (
+          <div className="absolute top-3 right-3 flex flex-col gap-1.5">
+            {/* Current angle indicator */}
+            <div className="flex items-center gap-1.5 px-2 py-1 bg-violet-500/20 border border-violet-500/40 rounded-full">
+              <span className="text-violet-400 text-xs font-medium">
+                {detectedAngle === "front" ? "Front" : 
+                 detectedAngle === "left-side" ? "L Side" : 
+                 detectedAngle === "right-side" ? "R Side" : "..."}
+              </span>
+            </div>
+            {/* Calibration status */}
+            {(calibration?.front || calibration?.side) && (
+              <div className="flex items-center gap-1.5 px-2 py-1 bg-emerald-500/20 border border-emerald-500/40 rounded-full">
+                <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
+                <span className="text-emerald-400 text-xs font-medium">
+                  {calibration.front && calibration.side ? "Full" :
+                   calibration.front ? "Front" : "Side"}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -581,31 +746,32 @@ export default function PostureMonitor() {
         </div>
       )}
 
-      {/* Controls - compact inline */}
+      {/* Controls - responsive touch-friendly */}
       {cameraState === "active" && calibrationStep === "idle" && (
-        <div className="flex items-center gap-4 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-4 shrink-0 flex-wrap justify-center">
           {/* Recalibrate button */}
           <button
             onClick={startCalibration}
             disabled={!isDetecting}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all bg-gray-700/50 text-gray-300 hover:bg-gray-700 border border-gray-600/50 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="touch-target flex items-center justify-center gap-1.5 px-3 sm:px-3 px-2 py-2 sm:py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all bg-gray-700/50 text-gray-300 hover:bg-gray-700 border border-gray-600/50 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-4 h-4 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
-            Recalibrate
+            <span className="hidden sm:inline">Recalibrate</span>
+            <span className="sm:hidden">Recal</span>
           </button>
 
           {/* Skeleton toggle */}
           <button
             onClick={() => setShowSkeleton(!showSkeleton)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-all ${
+            className={`touch-target flex items-center justify-center gap-1.5 px-3 sm:px-3 px-2 py-2 sm:py-1.5 rounded-lg text-xs sm:text-sm transition-all ${
               showSkeleton 
                 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
                 : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
             }`}
           >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-4 h-4 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
             </svg>
             Skeleton
@@ -614,13 +780,13 @@ export default function PostureMonitor() {
           {/* Metrics toggle */}
           <button
             onClick={() => setShowMetrics(!showMetrics)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-all ${
+            className={`touch-target flex items-center justify-center gap-1.5 px-3 sm:px-3 px-2 py-2 sm:py-1.5 rounded-lg text-xs sm:text-sm transition-all ${
               showMetrics 
                 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
                 : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
             }`}
           >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-4 h-4 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
             </svg>
             Metrics

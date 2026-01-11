@@ -9,16 +9,16 @@ interface PostureGaugeProps {
 
 export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
   // Scale stroke and indicator based on size
-  const strokeWidth = Math.max(8, size * 0.06);
+  const strokeWidth = Math.max(6, size * 0.06);
   const radius = (size - strokeWidth) / 2;
   const circumference = Math.PI * radius; // Half circle
   const progress = (score / 100) * circumference;
   const center = size / 2;
-  const indicatorRadius = Math.max(5, size * 0.04);
+  const indicatorRadius = Math.max(4, size * 0.04);
   
-  // Scale text sizes
-  const scoreSize = size < 180 ? 'text-4xl' : 'text-5xl';
-  const labelSize = size < 180 ? 'text-xs' : 'text-sm';
+  // Scale text sizes based on gauge size
+  const scoreSize = size < 130 ? 'text-3xl' : size < 180 ? 'text-4xl' : 'text-5xl';
+  const labelSize = size < 130 ? 'text-[10px]' : size < 180 ? 'text-xs' : 'text-sm';
   
   // Create gradient stops for the arc
   const gradientId = "posture-gradient";
