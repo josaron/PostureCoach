@@ -805,12 +805,15 @@ export default function PostureMonitor() {
     </div>
   );
 
+  // Determine if mobile based on screen size
+  const isMobileLandscape = isLandscape && isMobileRef.current;
+
   // Landscape layout: Video left, controls right
   if (isLandscape) {
     return (
       <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-6 p-4">
-        {/* Left side - Video (~7 inches on desktop), 3:4 aspect ratio */}
-        <div className="h-full max-h-[400px] aspect-[3/4] shrink-0">
+        {/* Left side - Video: 1:1 on mobile landscape, 3:4 on desktop (30% larger = 520px) */}
+        <div className={`h-full shrink-0 ${isMobileLandscape ? 'aspect-square max-h-[300px]' : 'aspect-[3/4] max-h-[520px]'}`}>
           {videoContainer}
         </div>
 
@@ -841,8 +844,8 @@ export default function PostureMonitor() {
         </h1>
       </header>
 
-      {/* Video container - full width with margin, 3:4 aspect for portrait */}
-      <div className="w-full aspect-[3/4] shrink-0">
+      {/* Video container - 75% width, 3:4 aspect for portrait */}
+      <div className="w-3/4 aspect-[3/4] shrink-0">
         {videoContainer}
       </div>
 
