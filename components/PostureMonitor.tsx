@@ -16,6 +16,14 @@ import {
   type PostureMetrics,
   type ViewingAngle
 } from "@/lib/postureAnalysis";
+import {
+  playCountdownTick,
+  playCaptureSound,
+  playSuccessSound,
+  playErrorSound,
+  playPhaseTransitionSound,
+  announcePhase,
+} from "@/lib/audioFeedback";
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 
@@ -220,9 +228,20 @@ export default function PostureMonitor() {
     setCalibrationStep("countdown-good");
     setCalibrationCountdown(COUNTDOWN_SECONDS);
     
+    // Announce the start of good posture phase
+    announcePhase("good");
+    
     // Step 1: Capture good posture
     const step1Interval = setInterval(() => {
       setCalibrationCountdown((prev) => {
+        // Play countdown tick for current second
+        if (prev > 1) {
+          playCountdownTick(prev - 1, COUNTDOWN_SECONDS);
+        } else if (prev === 1) {
+          // About to capture - play capture sound
+          playCaptureSound();
+        }
+        
         if (prev <= 1) {
           clearInterval(step1Interval);
           
@@ -242,9 +261,20 @@ export default function PostureMonitor() {
                   setCalibrationStep("countdown-bad");
                   setCalibrationCountdown(COUNTDOWN_SECONDS);
                   
+                  // Announce transition to bad posture phase
+                  playPhaseTransitionSound();
+                  setTimeout(() => announcePhase("bad"), 200);
+                  
                   // Step 2: Capture bad side posture
                   const step2Interval = setInterval(() => {
                     setCalibrationCountdown((prev2) => {
+                      // Play countdown tick for current second
+                      if (prev2 > 1) {
+                        playCountdownTick(prev2 - 1, COUNTDOWN_SECONDS);
+                      } else if (prev2 === 1) {
+                        playCaptureSound();
+                      }
+                      
                       if (prev2 <= 1) {
                         clearInterval(step2Interval);
                         
@@ -269,6 +299,8 @@ export default function PostureMonitor() {
                               }));
                               setCalibrationStep("complete");
                               setMessage("Side calibration complete!");
+                              playSuccessSound();
+                              setTimeout(() => announcePhase("complete"), 300);
                               
                               setTimeout(() => {
                                 setCalibrationStep("idle");
@@ -277,11 +309,15 @@ export default function PostureMonitor() {
                               setErrorMessage("Make sure to stand straight for good posture, then slouch forward for bad posture.");
                               setCalibrationStep("failed");
                               setGoodSidePosture(null);
+                              playErrorSound();
+                              setTimeout(() => announcePhase("failed"), 300);
                             }
                           } else {
                             setErrorMessage("Ensure your shoulder and ear are visible from the side.");
                             setCalibrationStep("failed");
                             setGoodSidePosture(null);
+                            playErrorSound();
+                            setTimeout(() => announcePhase("failed"), 300);
                           }
                         }
                         return 0;
@@ -293,6 +329,8 @@ export default function PostureMonitor() {
               } else {
                 setErrorMessage("Ensure your shoulder and ear are visible from the side.");
                 setCalibrationStep("failed");
+                playErrorSound();
+                setTimeout(() => announcePhase("failed"), 300);
               }
             } else {
               // Front view calibration (existing logic)
@@ -305,9 +343,20 @@ export default function PostureMonitor() {
                   setCalibrationStep("countdown-bad");
                   setCalibrationCountdown(COUNTDOWN_SECONDS);
                   
+                  // Announce transition to bad posture phase
+                  playPhaseTransitionSound();
+                  setTimeout(() => announcePhase("bad"), 200);
+                  
                   // Step 2: Capture bad posture
                   const step2Interval = setInterval(() => {
                     setCalibrationCountdown((prev2) => {
+                      // Play countdown tick for current second
+                      if (prev2 > 1) {
+                        playCountdownTick(prev2 - 1, COUNTDOWN_SECONDS);
+                      } else if (prev2 === 1) {
+                        playCaptureSound();
+                      }
+                      
                       if (prev2 <= 1) {
                         clearInterval(step2Interval);
                         
@@ -329,6 +378,8 @@ export default function PostureMonitor() {
                               }));
                               setCalibrationStep("complete");
                               setMessage("Front calibration complete!");
+                              playSuccessSound();
+                              setTimeout(() => announcePhase("complete"), 300);
                               
                               setTimeout(() => {
                                 setCalibrationStep("idle");
@@ -337,11 +388,15 @@ export default function PostureMonitor() {
                               setErrorMessage("Make sure to sit up straight for good posture, then slouch for bad posture. The difference must be noticeable.");
                               setCalibrationStep("failed");
                               setGoodPosture(null);
+                              playErrorSound();
+                              setTimeout(() => announcePhase("failed"), 300);
                             }
                           } else {
                             setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
                             setCalibrationStep("failed");
                             setGoodPosture(null);
+                            playErrorSound();
+                            setTimeout(() => announcePhase("failed"), 300);
                           }
                         }
                         return 0;
@@ -353,6 +408,8 @@ export default function PostureMonitor() {
               } else {
                 setErrorMessage("Ensure your face and shoulders are fully visible in the camera.");
                 setCalibrationStep("failed");
+                playErrorSound();
+                setTimeout(() => announcePhase("failed"), 300);
               }
             }
           }
@@ -899,27 +956,76 @@ export default function PostureMonitor() {
   // Sidebar content (gauge, indicators, metrics, controls)
   const sidebarContent = (
     <div className={`flex flex-col items-center gap-2 ${isLandscape ? 'h-full justify-center' : ''}`}>
-      {/* Angle and calibration indicators */}
-      {cameraState === "active" && calibrationStep === "idle" && (
-        <div className="flex gap-2">
-          <div className="flex items-center gap-1.5 px-2 py-1 bg-violet-500/20 border border-violet-500/40 rounded-full">
-            <span className="text-violet-400 text-xs font-medium">
-              {detectedAngle === "front" ? "Front" : 
-               detectedAngle === "left-side" ? "L Side" : 
-               detectedAngle === "right-side" ? "R Side" : "..."}
-            </span>
-          </div>
-          {(calibration?.front || calibration?.side) && (
-            <div className="flex items-center gap-1.5 px-2 py-1 bg-emerald-500/20 border border-emerald-500/40 rounded-full">
-              <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
-              <span className="text-emerald-400 text-xs font-medium">
-                {calibration.front && calibration.side ? "Full" :
-                 calibration.front ? "Front" : "Side"}
-              </span>
+      {/* Angle and calibration status indicator */}
+      {cameraState === "active" && calibrationStep === "idle" && (() => {
+        const angleLabel = detectedAngle === "front" ? "Front" : 
+                          detectedAngle === "left-side" ? "L Side" : 
+                          detectedAngle === "right-side" ? "R Side" : "...";
+        const isSideView = detectedAngle === "left-side" || detectedAngle === "right-side";
+        const hasFrontCal = !!calibration?.front;
+        const hasSideCal = !!calibration?.side;
+        const hasMatchingCal = (detectedAngle === "front" && hasFrontCal) || 
+                               (isSideView && hasSideCal);
+        const hasAnyCal = hasFrontCal || hasSideCal;
+        
+        return (
+          <div className="flex flex-col items-center gap-1.5">
+            {/* Combined angle + calibration status */}
+            <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border ${
+              hasMatchingCal 
+                ? "bg-emerald-500/10 border-emerald-500/30" 
+                : hasAnyCal 
+                  ? "bg-amber-500/10 border-amber-500/30"
+                  : "bg-gray-500/10 border-gray-500/30"
+            }`}>
+              {/* Detected angle */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-gray-400 text-xs">Viewing:</span>
+                <span className={`text-xs font-semibold ${
+                  hasMatchingCal ? "text-emerald-400" : 
+                  hasAnyCal ? "text-amber-400" : "text-gray-300"
+                }`}>
+                  {angleLabel}
+                </span>
+              </div>
+              
+              {/* Divider */}
+              <div className="w-px h-3 bg-white/20" />
+              
+              {/* Calibration status */}
+              <div className="flex items-center gap-1.5">
+                {hasMatchingCal ? (
+                  <>
+                    <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
+                    <span className="text-emerald-400 text-xs font-medium">Calibrated</span>
+                  </>
+                ) : hasAnyCal ? (
+                  <>
+                    <svg className="w-3 h-3 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                    <span className="text-amber-400 text-xs font-medium">
+                      {hasFrontCal ? "Front only" : "Side only"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-pulse" />
+                    <span className="text-gray-400 text-xs font-medium">Not calibrated</span>
+                  </>
+                )}
+              </div>
             </div>
-          )}
-        </div>
-      )}
+            
+            {/* Mismatch hint */}
+            {hasAnyCal && !hasMatchingCal && (
+              <span className="text-amber-400/80 text-[10px]">
+                {isSideView ? "Turn to face camera or calibrate side view" : "Face camera directly or calibrate front view"}
+              </span>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Gauge */}
       {cameraState === "active" && !isCalibrating && calibrationStep !== "failed" && (

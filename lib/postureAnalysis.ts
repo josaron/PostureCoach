@@ -30,6 +30,15 @@ const LANDMARKS = {
 // Viewing angle types for multi-angle support
 export type ViewingAngle = "front" | "left-side" | "right-side" | "unknown";
 
+// Extended viewing angle info with continuous rotation
+export interface ViewingAngleInfo {
+  category: ViewingAngle;
+  rotationAngle: number;      // Rotation in radians (0 = front, ±π/2 = side)
+  rotationDegrees: number;    // Rotation in degrees for convenience
+  confidence: number;         // 0-1 confidence in the detection
+  isIntermediate: boolean;    // True if between front and side (20°-70°)
+}
+
 export interface PostureMetrics {
   headHeightScore: number;      // Primary: vertical head position
   shoulderWidthScore: number;   // Shoulder narrowing (rolling forward)
@@ -82,6 +91,11 @@ export interface PostureCalibration {
     good: SidePostureMeasurement; // Best side posture
     bad: SidePostureMeasurement;  // Slouched side posture
   };
+  // Angle-aware calibration: store the rotation angle during calibration
+  calibratedAngle?: {
+    rotationAngle: number;        // Rotation in radians at calibration time
+    rotationDegrees: number;      // Rotation in degrees
+  };
   // Legacy support for existing calibrations
   good?: PostureMeasurement;
   bad?: PostureMeasurement;
@@ -127,6 +141,344 @@ export function getGlowIntensity(score: number): number {
  */
 function isVisible(landmark: NormalizedLandmark, threshold = 0.5): boolean {
   return (landmark.visibility ?? 0) > threshold;
+}
+
+/**
+ * Estimate face rotation angle using facial landmarks
+ * 
+ * Uses GEOMETRIC signals (landmark positions) rather than visibility scores,
+ * because MediaPipe often reports high visibility for inferred/occluded landmarks.
+ * 
+ * Key geometric signals:
+ * - Eye width: Wide in front view, narrow in side view
+ * - Nose position relative to eyes: Centered in front, beyond eyes in side
+ * - Mouth width: Wide in front, narrow in side
+ * - Face asymmetry: Symmetric in front, asymmetric in side
+ * 
+ * @returns Rotation angle in radians. 0 = facing camera, positive = turned right, negative = turned left
+ */
+function estimateRotationFromFace(landmarks: NormalizedLandmark[]): { angle: number; confidence: number } {
+  const nose = landmarks[LANDMARKS.NOSE];
+  const leftEye = landmarks[LANDMARKS.LEFT_EYE];
+  const rightEye = landmarks[LANDMARKS.RIGHT_EYE];
+  const leftEyeOuter = landmarks[LANDMARKS.LEFT_EYE_OUTER];
+  const rightEyeOuter = landmarks[LANDMARKS.RIGHT_EYE_OUTER];
+  const leftEar = landmarks[LANDMARKS.LEFT_EAR];
+  const rightEar = landmarks[LANDMARKS.RIGHT_EAR];
+  const mouthLeft = landmarks[LANDMARKS.MOUTH_LEFT];
+  const mouthRight = landmarks[LANDMARKS.MOUTH_RIGHT];
+  
+  const noseVis = nose.visibility ?? 0;
+  const leftEyeVis = leftEye.visibility ?? 0;
+  const rightEyeVis = rightEye.visibility ?? 0;
+  
+  // Need nose visible
+  if (noseVis < 0.2) {
+    return { angle: 0, confidence: 0 };
+  }
+  
+  let rotationSignals: { angle: number; weight: number }[] = [];
+  
+  // ===========================================
+  // SIGNAL 1: EYE WIDTH (Primary geometric signal)
+  // ===========================================
+  // In front view, eyes are spread apart (~0.08-0.15 in normalized coords)
+  // In side view, eyes appear very close together (~0.01-0.04)
+  const eyeWidth = Math.abs(leftEye.x - rightEye.x);
+  const outerEyeWidth = Math.abs(leftEyeOuter.x - rightEyeOuter.x);
+  
+  // Use the larger of inner/outer eye width for robustness
+  const effectiveEyeWidth = Math.max(eyeWidth, outerEyeWidth);
+  
+  // Typical front-view eye width is ~0.10-0.12
+  // Side view compresses this to ~0.02-0.04
+  const frontEyeWidth = 0.10;
+  const sideEyeWidth = 0.025;
+  
+  if (effectiveEyeWidth < frontEyeWidth) {
+    // Eyes are narrower than front view - indicates rotation
+    // Map eye width to angle: frontEyeWidth -> 0°, sideEyeWidth -> 90°
+    const widthRatio = (effectiveEyeWidth - sideEyeWidth) / (frontEyeWidth - sideEyeWidth);
+    const clampedRatio = Math.max(0, Math.min(1, widthRatio));
+    const angleFromWidth = Math.acos(clampedRatio); // 0° when ratio=1, 90° when ratio=0
+    
+    // Determine direction from nose position relative to eye center
+    const eyeMidX = (leftEye.x + rightEye.x) / 2;
+    const direction = nose.x < eyeMidX ? -1 : 1; // Nose left of eyes = showing left side
+    
+    rotationSignals.push({
+      angle: direction * angleFromWidth,
+      weight: 2.5 // High weight - this is very reliable
+    });
+  }
+  
+  // ===========================================
+  // SIGNAL 2: NOSE POSITION BEYOND EYE BOUNDS
+  // ===========================================
+  // In front view, nose.x is between the two eyes
+  // In side view, nose.x is beyond one of the eyes
+  const leftEyeX = Math.min(leftEye.x, leftEyeOuter.x);
+  const rightEyeX = Math.max(rightEye.x, rightEyeOuter.x);
+  
+  if (nose.x < leftEyeX) {
+    // Nose is to the left of the leftmost eye point - showing left side
+    const overshoot = leftEyeX - nose.x;
+    const normalizedOvershoot = overshoot / Math.max(0.01, effectiveEyeWidth);
+    const angleFromNose = Math.min(Math.PI / 2, normalizedOvershoot * (Math.PI / 2));
+    rotationSignals.push({
+      angle: -angleFromNose, // Negative = left side
+      weight: 2.0
+    });
+  } else if (nose.x > rightEyeX) {
+    // Nose is to the right of the rightmost eye point - showing right side
+    const overshoot = nose.x - rightEyeX;
+    const normalizedOvershoot = overshoot / Math.max(0.01, effectiveEyeWidth);
+    const angleFromNose = Math.min(Math.PI / 2, normalizedOvershoot * (Math.PI / 2));
+    rotationSignals.push({
+      angle: angleFromNose, // Positive = right side
+      weight: 2.0
+    });
+  }
+  
+  // ===========================================
+  // SIGNAL 3: MOUTH WIDTH
+  // ===========================================
+  // Similar to eye width - mouth corners are spread in front, compressed in side
+  const mouthWidth = Math.abs(mouthLeft.x - mouthRight.x);
+  const frontMouthWidth = 0.06;
+  const sideMouthWidth = 0.015;
+  
+  if (mouthWidth < frontMouthWidth) {
+    const widthRatio = (mouthWidth - sideMouthWidth) / (frontMouthWidth - sideMouthWidth);
+    const clampedRatio = Math.max(0, Math.min(1, widthRatio));
+    const angleFromMouth = Math.acos(clampedRatio);
+    
+    // Direction from nose vs mouth center
+    const mouthMidX = (mouthLeft.x + mouthRight.x) / 2;
+    const direction = nose.x < mouthMidX ? -1 : 1;
+    
+    rotationSignals.push({
+      angle: direction * angleFromMouth,
+      weight: 1.5
+    });
+  }
+  
+  // ===========================================
+  // SIGNAL 4: EAR-TO-NOSE DISTANCE ASYMMETRY
+  // ===========================================
+  // In front view, nose is roughly equidistant from both ears
+  // In side view, nose is much closer to one ear
+  const leftEarVis = leftEar.visibility ?? 0;
+  const rightEarVis = rightEar.visibility ?? 0;
+  
+  if (leftEarVis > 0.2 || rightEarVis > 0.2) {
+    const noseToLeftEar = Math.abs(nose.x - leftEar.x);
+    const noseToRightEar = Math.abs(nose.x - rightEar.x);
+    
+    // In side view, one distance is very small, the other is large
+    const totalDist = noseToLeftEar + noseToRightEar;
+    if (totalDist > 0.02) {
+      const ratio = noseToLeftEar / totalDist; // 0.5 = centered, 0 = left side, 1 = right side
+      // Map ratio to angle
+      const angleFromEars = (ratio - 0.5) * Math.PI; // -90° to +90°
+      rotationSignals.push({
+        angle: Math.max(-Math.PI/2, Math.min(Math.PI/2, angleFromEars)),
+        weight: 1.2
+      });
+    }
+  }
+  
+  // ===========================================
+  // SIGNAL 5: EYE VISIBILITY ASYMMETRY (backup)
+  // ===========================================
+  // Still useful as a backup signal
+  const eyeVisDiff = leftEyeVis - rightEyeVis;
+  if (Math.abs(eyeVisDiff) > 0.15) {
+    const maxDiff = 0.6;
+    const angleFromEyes = (eyeVisDiff / maxDiff) * (Math.PI / 2);
+    rotationSignals.push({
+      angle: Math.max(-Math.PI/2, Math.min(Math.PI/2, angleFromEyes)),
+      weight: 0.8
+    });
+  }
+  
+  // Combine signals with weighted average
+  if (rotationSignals.length === 0) {
+    return { angle: 0, confidence: 0 };
+  }
+  
+  let totalWeight = 0;
+  let weightedSum = 0;
+  for (const signal of rotationSignals) {
+    weightedSum += signal.angle * signal.weight;
+    totalWeight += signal.weight;
+  }
+  
+  const finalAngle = weightedSum / totalWeight;
+  const confidence = Math.min(1, totalWeight / 4); // Need ~4 weight to be fully confident
+  
+  return { angle: finalAngle, confidence };
+}
+
+/**
+ * Estimate body rotation angle using z-coordinates from MediaPipe
+ * 
+ * MediaPipe provides z-coordinates relative to hip midpoint depth.
+ * When facing the camera, both shoulders have similar z-values.
+ * When rotated, one shoulder is closer (lower z) and one is farther (higher z).
+ * 
+ * @returns Rotation angle in radians. 0 = facing camera, positive = turned right, negative = turned left
+ */
+function estimateRotationFromZ(landmarks: NormalizedLandmark[]): { angle: number; confidence: number } {
+  const leftShoulder = landmarks[LANDMARKS.LEFT_SHOULDER];
+  const rightShoulder = landmarks[LANDMARKS.RIGHT_SHOULDER];
+  
+  const leftVis = leftShoulder.visibility ?? 0;
+  const rightVis = rightShoulder.visibility ?? 0;
+  
+  // Need at least one shoulder with decent visibility
+  if (leftVis < 0.3 && rightVis < 0.3) {
+    return { angle: 0, confidence: 0 };
+  }
+  
+  // Z-coordinate difference between shoulders
+  // Positive z = further from camera, negative z = closer
+  const zDiff = (rightShoulder.z ?? 0) - (leftShoulder.z ?? 0);
+  
+  // Shoulder width in x (used to normalize the z difference)
+  const shoulderWidthX = Math.abs(leftShoulder.x - rightShoulder.x);
+  
+  // Estimate actual shoulder width (when facing camera, width is maximal)
+  // Typical shoulder width is ~0.25 in normalized coords when facing camera
+  const estimatedFullWidth = 0.25;
+  
+  // Calculate rotation angle using the relationship:
+  // apparent_width = actual_width * cos(angle)
+  // z_diff = actual_width * sin(angle)
+  // Therefore: tan(angle) = z_diff / apparent_width
+  
+  let rotationAngle: number;
+  let confidence: number;
+  
+  if (shoulderWidthX > 0.05) {
+    // Use both x-width and z-difference for robust estimation
+    // The z-difference normalized by estimated full width gives sin(angle)
+    const sinAngle = zDiff / estimatedFullWidth;
+    const clampedSin = Math.max(-1, Math.min(1, sinAngle));
+    rotationAngle = Math.asin(clampedSin);
+    
+    // Cross-validate with x-width: cos(angle) ≈ shoulderWidthX / estimatedFullWidth
+    const cosFromWidth = shoulderWidthX / estimatedFullWidth;
+    const angleFromWidth = Math.acos(Math.min(1, cosFromWidth));
+    
+    // Average the two estimates, weighted by reliability
+    const zWeight = Math.min(leftVis, rightVis); // z is reliable when both visible
+    const xWeight = 0.5; // x-width is always somewhat reliable
+    
+    const totalWeight = zWeight + xWeight;
+    const signedAngleFromWidth = zDiff >= 0 ? angleFromWidth : -angleFromWidth;
+    rotationAngle = (rotationAngle * zWeight + signedAngleFromWidth * xWeight) / totalWeight;
+    
+    confidence = Math.min(1, (leftVis + rightVis) / 1.5);
+  } else {
+    // Very narrow shoulder width - definitely side view
+    // Use visibility to determine which side
+    rotationAngle = leftVis > rightVis ? -Math.PI / 2 : Math.PI / 2;
+    confidence = Math.abs(leftVis - rightVis) > 0.3 ? 0.8 : 0.5;
+  }
+  
+  return { angle: rotationAngle, confidence };
+}
+
+/**
+ * Get detailed viewing angle information including continuous rotation
+ * 
+ * Uses multiple signals for robust detection:
+ * 1. Face-based rotation (most reliable when face is visible)
+ * 2. Shoulder z-coordinates (good for body rotation)
+ * 3. Visibility-based fallback (legacy method)
+ */
+export function detectViewingAngleDetailed(landmarks: NormalizedLandmark[]): ViewingAngleInfo {
+  const defaultResult: ViewingAngleInfo = {
+    category: "unknown",
+    rotationAngle: 0,
+    rotationDegrees: 0,
+    confidence: 0,
+    isIntermediate: false,
+  };
+  
+  if (!landmarks || landmarks.length < 25) return defaultResult;
+  
+  // Get rotation estimates from both face and shoulders
+  const faceEstimate = estimateRotationFromFace(landmarks);
+  const shoulderEstimate = estimateRotationFromZ(landmarks);
+  
+  // Combine estimates with weighted average based on confidence
+  // Face-based detection is generally more reliable for side views
+  let finalAngle: number;
+  let finalConfidence: number;
+  
+  if (faceEstimate.confidence > 0.3 && shoulderEstimate.confidence > 0.3) {
+    // Both available - weight by confidence, but favor face for large rotations
+    const faceWeight = faceEstimate.confidence * 1.5; // Boost face weight
+    const shoulderWeight = shoulderEstimate.confidence;
+    const totalWeight = faceWeight + shoulderWeight;
+    
+    finalAngle = (faceEstimate.angle * faceWeight + shoulderEstimate.angle * shoulderWeight) / totalWeight;
+    finalConfidence = Math.min(1, (faceEstimate.confidence + shoulderEstimate.confidence) / 1.5);
+  } else if (faceEstimate.confidence > 0.3) {
+    // Only face available
+    finalAngle = faceEstimate.angle;
+    finalConfidence = faceEstimate.confidence;
+  } else if (shoulderEstimate.confidence > 0.3) {
+    // Only shoulder available
+    finalAngle = shoulderEstimate.angle;
+    finalConfidence = shoulderEstimate.confidence;
+  } else {
+    // Neither reliable - fall back to visibility-based detection
+    const legacyAngle = detectViewingAngle(landmarks);
+    return {
+      category: legacyAngle,
+      rotationAngle: legacyAngle === "front" ? 0 : 
+                     legacyAngle === "left-side" ? -Math.PI / 2 : 
+                     legacyAngle === "right-side" ? Math.PI / 2 : 0,
+      rotationDegrees: legacyAngle === "front" ? 0 :
+                       legacyAngle === "left-side" ? -90 :
+                       legacyAngle === "right-side" ? 90 : 0,
+      confidence: 0.3,
+      isIntermediate: false,
+    };
+  }
+  
+  const rotationDegrees = (finalAngle * 180) / Math.PI;
+  const absRotation = Math.abs(rotationDegrees);
+  
+  // Categorize based on rotation angle
+  let category: ViewingAngle;
+  let isIntermediate = false;
+  
+  if (absRotation < 25) {
+    category = "front";
+  } else if (absRotation > 60) {
+    category = finalAngle > 0 ? "right-side" : "left-side";
+  } else {
+    // Intermediate angle (25°-60°)
+    isIntermediate = true;
+    // Lean towards the closer category for the label
+    if (absRotation < 42) {
+      category = "front";
+    } else {
+      category = finalAngle > 0 ? "right-side" : "left-side";
+    }
+  }
+  
+  return {
+    category,
+    rotationAngle: finalAngle,
+    rotationDegrees,
+    confidence: finalConfidence,
+    isIntermediate,
+  };
 }
 
 /**
@@ -416,6 +768,336 @@ function analyzePostureSide(
 }
 
 /**
+ * Analyze posture at an intermediate angle (between front and side)
+ * Interpolates between front and side analysis based on rotation angle
+ * 
+ * @param landmarks - MediaPipe pose landmarks
+ * @param angleInfo - Detailed viewing angle information
+ * @param calibration - Optional calibration data
+ */
+function analyzePostureIntermediate(
+  landmarks: NormalizedLandmark[],
+  angleInfo: ViewingAngleInfo,
+  calibration?: PostureCalibration | null
+): PostureAnalysisResult {
+  const absRotation = Math.abs(angleInfo.rotationDegrees);
+  
+  // Calculate interpolation weight: 0 = full front, 1 = full side
+  // Map 20°-70° to 0-1 range
+  const sideWeight = Math.max(0, Math.min(1, (absRotation - 20) / 50));
+  const frontWeight = 1 - sideWeight;
+  
+  // Get front analysis (always available)
+  const frontResult = analyzePostureFrontOnly(landmarks, calibration);
+  
+  // Determine which side to analyze
+  const side = angleInfo.rotationAngle > 0 ? "right-side" : "left-side";
+  const sideResult = analyzePostureSide(landmarks, side, calibration);
+  
+  // Interpolate scores
+  const interpolatedScore = Math.round(
+    frontResult.score * frontWeight + sideResult.score * sideWeight
+  );
+  
+  // Interpolate individual metrics
+  const interpolatedMetrics: PostureMetrics = {
+    headHeightScore: Math.round(
+      frontResult.metrics.headHeightScore * frontWeight + 
+      sideResult.metrics.headHeightScore * sideWeight
+    ),
+    shoulderWidthScore: Math.round(
+      frontResult.metrics.shoulderWidthScore * frontWeight + 
+      sideResult.metrics.shoulderWidthScore * sideWeight
+    ),
+    shoulderLevelScore: Math.round(
+      frontResult.metrics.shoulderLevelScore * frontWeight + 
+      sideResult.metrics.shoulderLevelScore * sideWeight
+    ),
+    headTiltScore: Math.round(
+      frontResult.metrics.headTiltScore * frontWeight + 
+      sideResult.metrics.headTiltScore * sideWeight
+    ),
+    spineAlignmentScore: Math.round(
+      frontResult.metrics.spineAlignmentScore * frontWeight + 
+      sideResult.metrics.spineAlignmentScore * sideWeight
+    ),
+  };
+  
+  // Combine issues from both analyses, prioritizing by weight
+  const allIssues: string[] = [];
+  if (frontWeight >= 0.5) {
+    allIssues.push(...frontResult.issues);
+    // Add side issues if they're severe
+    sideResult.issues.forEach(issue => {
+      if (!allIssues.includes(issue) && sideResult.score < 50) {
+        allIssues.push(issue);
+      }
+    });
+  } else {
+    allIssues.push(...sideResult.issues);
+    frontResult.issues.forEach(issue => {
+      if (!allIssues.includes(issue) && frontResult.score < 50) {
+        allIssues.push(issue);
+      }
+    });
+  }
+  
+  // Interpolate details
+  const interpolatedDetails = {
+    headHeight: frontResult.details.headHeight * frontWeight + 
+                sideResult.details.headHeight * sideWeight,
+    headHeightPercent: frontResult.details.headHeightPercent * frontWeight + 
+                       sideResult.details.headHeightPercent * sideWeight,
+    shoulderWidthPercent: frontResult.details.shoulderWidthPercent * frontWeight + 
+                          sideResult.details.shoulderWidthPercent * sideWeight,
+    shoulderTilt: frontResult.details.shoulderTilt * frontWeight + 
+                  sideResult.details.shoulderTilt * sideWeight,
+    headTilt: frontResult.details.headTilt * frontWeight + 
+              sideResult.details.headTilt * sideWeight,
+    spineDeviation: frontResult.details.spineDeviation * frontWeight + 
+                    sideResult.details.spineDeviation * sideWeight,
+    forwardHeadOffset: sideResult.details.forwardHeadOffset, // From side analysis
+  };
+  
+  return {
+    score: interpolatedScore,
+    metrics: interpolatedMetrics,
+    message: getPostureMessage(interpolatedScore, allIssues),
+    angle: angleInfo.category,
+    details: interpolatedDetails,
+    issues: allIssues.slice(0, 2), // Limit to top 2 issues
+  };
+}
+
+/**
+ * Front-only analysis (extracted for use in interpolation)
+ * This is the original front view analysis logic
+ */
+function analyzePostureFrontOnly(
+  landmarks: NormalizedLandmark[],
+  calibration?: PostureCalibration | null
+): PostureAnalysisResult {
+  const defaultResult: PostureAnalysisResult = {
+    score: 50,
+    metrics: {
+      headHeightScore: 50,
+      shoulderWidthScore: 50,
+      shoulderLevelScore: 50,
+      headTiltScore: 50,
+      spineAlignmentScore: 50,
+    },
+    message: "Position yourself in view",
+    angle: "front",
+    details: {
+      headHeight: 0,
+      headHeightPercent: 50,
+      shoulderWidthPercent: 50,
+      shoulderTilt: 0,
+      headTilt: 0,
+      spineDeviation: 0,
+    },
+    issues: [],
+  };
+
+  if (!landmarks || landmarks.length < 25) return defaultResult;
+
+  const nose = landmarks[LANDMARKS.NOSE];
+  const leftEye = landmarks[LANDMARKS.LEFT_EYE];
+  const rightEye = landmarks[LANDMARKS.RIGHT_EYE];
+  const leftEar = landmarks[LANDMARKS.LEFT_EAR];
+  const rightEar = landmarks[LANDMARKS.RIGHT_EAR];
+  const leftShoulder = landmarks[LANDMARKS.LEFT_SHOULDER];
+  const rightShoulder = landmarks[LANDMARKS.RIGHT_SHOULDER];
+  const leftHip = landmarks[LANDMARKS.LEFT_HIP];
+  const rightHip = landmarks[LANDMARKS.RIGHT_HIP];
+
+  // Check visibility for front view
+  if (!isVisible(nose) || !isVisible(leftShoulder, 0.3) || !isVisible(rightShoulder, 0.3)) {
+    return defaultResult;
+  }
+
+  const issues: string[] = [];
+
+  // Calculate current measurements
+  const shoulderMidX = (leftShoulder.x + rightShoulder.x) / 2;
+  const shoulderMidY = (leftShoulder.y + rightShoulder.y) / 2;
+  const shoulderWidth = Math.abs(leftShoulder.x - rightShoulder.x);
+  const currentHeadHeight = shoulderMidY - nose.y;
+
+  // Normalize measurements by shoulder width for scale independence
+  const normalizedHeadHeight = currentHeadHeight / Math.max(0.01, shoulderWidth);
+
+  // Get front calibration (support both new and legacy formats)
+  const frontCalibration = calibration?.front || 
+    (calibration?.good && calibration?.bad ? { good: calibration.good, bad: calibration.bad } : null);
+
+  // ============================================
+  // METRIC 1: HEAD HEIGHT (Primary - 45% weight)
+  // ============================================
+  let headHeightScore: number;
+  let headHeightPercent: number;
+
+  if (frontCalibration) {
+    const goodNormalized = frontCalibration.good.headHeight / Math.max(0.01, frontCalibration.good.shoulderWidth);
+    const badNormalized = frontCalibration.bad.headHeight / Math.max(0.01, frontCalibration.bad.shoulderWidth);
+    headHeightPercent = mapToPercent(normalizedHeadHeight, badNormalized, goodNormalized);
+    headHeightScore = Math.round(headHeightPercent);
+  } else {
+    const expectedGood = 0.45;
+    const expectedBad = 0.15;
+    headHeightPercent = mapToPercent(normalizedHeadHeight, expectedBad, expectedGood);
+    headHeightScore = Math.round(headHeightPercent);
+  }
+
+  if (headHeightScore < 40) {
+    issues.push("Sit up straighter - head dropping");
+  } else if (headHeightScore < 60) {
+    issues.push("Lift your head up");
+  }
+
+  // ============================================
+  // METRIC 2: SHOULDER WIDTH (20% weight)
+  // ============================================
+  let shoulderWidthScore: number;
+  let shoulderWidthPercent: number;
+
+  if (frontCalibration) {
+    shoulderWidthPercent = mapToPercent(
+      shoulderWidth,
+      frontCalibration.bad.shoulderWidth,
+      frontCalibration.good.shoulderWidth
+    );
+    shoulderWidthScore = Math.round(shoulderWidthPercent);
+
+    if (shoulderWidthScore < 50) {
+      issues.push("Shoulders rolling forward");
+    }
+  } else {
+    shoulderWidthScore = 100;
+    shoulderWidthPercent = 100;
+  }
+
+  // ============================================
+  // METRIC 3: SHOULDER LEVEL (15% weight)
+  // ============================================
+  const shoulderTilt = Math.abs(leftShoulder.y - rightShoulder.y);
+  const normalizedShoulderTilt = shoulderTilt / Math.max(0.01, shoulderWidth);
+
+  let shoulderLevelScore: number;
+  if (normalizedShoulderTilt <= 0.04) {
+    shoulderLevelScore = 100;
+  } else if (normalizedShoulderTilt <= 0.08) {
+    shoulderLevelScore = 60 + (0.08 - normalizedShoulderTilt) * 1000;
+  } else if (normalizedShoulderTilt <= 0.12) {
+    shoulderLevelScore = 20 + (0.12 - normalizedShoulderTilt) * 1000;
+  } else {
+    shoulderLevelScore = Math.max(0, 20 - (normalizedShoulderTilt - 0.12) * 200);
+  }
+
+  shoulderLevelScore = Math.round(Math.max(0, Math.min(100, shoulderLevelScore)));
+
+  if (shoulderLevelScore < 60) {
+    const lowerShoulder = leftShoulder.y > rightShoulder.y ? "Left" : "Right";
+    issues.push(`${lowerShoulder} shoulder dropping`);
+  }
+
+  // ============================================
+  // METRIC 4: HEAD TILT (10% weight)
+  // ============================================
+  const eyeTilt = Math.abs(leftEye.y - rightEye.y);
+  const earTilt = Math.abs(leftEar.y - rightEar.y);
+  const headTilt = (eyeTilt + earTilt) / 2;
+  const normalizedHeadTilt = headTilt / Math.max(0.01, shoulderWidth);
+
+  let headTiltScore: number;
+  if (normalizedHeadTilt <= 0.03) {
+    headTiltScore = 100;
+  } else if (normalizedHeadTilt <= 0.07) {
+    headTiltScore = 50 + (0.07 - normalizedHeadTilt) * 1250;
+  } else {
+    headTiltScore = Math.max(0, 50 - (normalizedHeadTilt - 0.07) * 600);
+  }
+
+  headTiltScore = Math.round(Math.max(0, Math.min(100, headTiltScore)));
+
+  if (headTiltScore < 50) {
+    issues.push("Head tilting to side");
+  }
+
+  // ============================================
+  // METRIC 5: SPINE ALIGNMENT (10% weight)
+  // ============================================
+  let spineAlignmentScore = 100;
+  let spineDeviation = 0;
+
+  const noseCenterOffset = Math.abs(nose.x - shoulderMidX) / Math.max(0.01, shoulderWidth);
+
+  if (isVisible(leftHip, 0.3) && isVisible(rightHip, 0.3)) {
+    const hipMidX = (leftHip.x + rightHip.x) / 2;
+    const shoulderHipOffset = Math.abs(shoulderMidX - hipMidX) / Math.max(0.01, shoulderWidth);
+    spineDeviation = (noseCenterOffset + shoulderHipOffset) / 2;
+  } else {
+    spineDeviation = noseCenterOffset;
+  }
+
+  if (spineDeviation <= 0.05) {
+    spineAlignmentScore = 100;
+  } else if (spineDeviation <= 0.10) {
+    spineAlignmentScore = 50 + (0.10 - spineDeviation) * 1000;
+  } else {
+    spineAlignmentScore = Math.max(0, 50 - (spineDeviation - 0.10) * 500);
+  }
+
+  spineAlignmentScore = Math.round(Math.max(0, Math.min(100, spineAlignmentScore)));
+
+  if (spineAlignmentScore < 50) {
+    issues.push("Leaning to the side");
+  }
+
+  // ============================================
+  // COMBINED SCORE
+  // ============================================
+  const weights = {
+    headHeight: 0.45,
+    shoulderWidth: 0.20,
+    shoulderLevel: 0.15,
+    headTilt: 0.10,
+    spineAlignment: 0.10,
+  };
+
+  const weightedScore =
+    headHeightScore * weights.headHeight +
+    shoulderWidthScore * weights.shoulderWidth +
+    shoulderLevelScore * weights.shoulderLevel +
+    headTiltScore * weights.headTilt +
+    spineAlignmentScore * weights.spineAlignment;
+
+  const finalScore = Math.round(Math.max(0, Math.min(100, weightedScore)));
+
+  return {
+    score: finalScore,
+    metrics: {
+      headHeightScore,
+      shoulderWidthScore,
+      shoulderLevelScore,
+      headTiltScore,
+      spineAlignmentScore,
+    },
+    message: getPostureMessage(finalScore, issues),
+    angle: "front" as ViewingAngle,
+    details: {
+      headHeight: normalizedHeadHeight,
+      headHeightPercent,
+      shoulderWidthPercent,
+      shoulderTilt: normalizedShoulderTilt,
+      headTilt: normalizedHeadTilt,
+      spineDeviation,
+    },
+    issues,
+  };
+}
+
+/**
  * Capture current posture measurements from landmarks
  * Used for both good and bad posture calibration
  */
@@ -510,228 +1192,22 @@ export function analyzePosture(
     return defaultResult;
   }
 
-  // Detect viewing angle first
-  const angle = detectViewingAngle(landmarks);
+  // Detect viewing angle with rotation estimation (uses z-coordinates)
+  const angleInfo = detectViewingAngleDetailed(landmarks);
 
-  // Route to side analysis if detected
-  if (angle === "left-side" || angle === "right-side") {
-    return analyzePostureSide(landmarks, angle, calibration);
+  // Route based on detected angle
+  if (angleInfo.isIntermediate) {
+    // Intermediate angle (20°-70°): Use interpolated analysis
+    return analyzePostureIntermediate(landmarks, angleInfo, calibration);
   }
-
-  // Front view analysis (existing logic)
-  const nose = landmarks[LANDMARKS.NOSE];
-  const leftEye = landmarks[LANDMARKS.LEFT_EYE];
-  const rightEye = landmarks[LANDMARKS.RIGHT_EYE];
-  const leftEar = landmarks[LANDMARKS.LEFT_EAR];
-  const rightEar = landmarks[LANDMARKS.RIGHT_EAR];
-  const leftShoulder = landmarks[LANDMARKS.LEFT_SHOULDER];
-  const rightShoulder = landmarks[LANDMARKS.RIGHT_SHOULDER];
-  const leftHip = landmarks[LANDMARKS.LEFT_HIP];
-  const rightHip = landmarks[LANDMARKS.RIGHT_HIP];
-
-  // Check visibility for front view
-  if (!isVisible(nose) || !isVisible(leftShoulder) || !isVisible(rightShoulder)) {
-    return {
-      ...defaultResult,
-      score: 50,
-      angle: angle,
-      metrics: {
-        headHeightScore: 50,
-        shoulderWidthScore: 50,
-        shoulderLevelScore: 50,
-        headTiltScore: 50,
-        spineAlignmentScore: 50,
-      },
-      message: "Position yourself in view",
-    };
-  }
-
-  const issues: string[] = [];
-
-  // Calculate current measurements
-  const shoulderMidX = (leftShoulder.x + rightShoulder.x) / 2;
-  const shoulderMidY = (leftShoulder.y + rightShoulder.y) / 2;
-  const shoulderWidth = Math.abs(leftShoulder.x - rightShoulder.x);
-  const currentHeadHeight = shoulderMidY - nose.y;
-
-  // Normalize measurements by shoulder width for scale independence
-  const normalizedHeadHeight = currentHeadHeight / Math.max(0.01, shoulderWidth);
-
-  // ============================================
-  // METRIC 1: HEAD HEIGHT (Primary - 45% weight)
-  // ============================================
-  let headHeightScore: number;
-  let headHeightPercent: number;
   
-  // Get front calibration (support both new and legacy formats)
-  const frontCalibration = calibration?.front || (calibration?.good && calibration?.bad ? { good: calibration.good, bad: calibration.bad } : null);
-
-  if (frontCalibration) {
-    // DUAL CALIBRATION: Map between bad and good posture
-    const goodNormalized = frontCalibration.good.headHeight / Math.max(0.01, frontCalibration.good.shoulderWidth);
-    const badNormalized = frontCalibration.bad.headHeight / Math.max(0.01, frontCalibration.bad.shoulderWidth);
-    
-    headHeightPercent = mapToPercent(normalizedHeadHeight, badNormalized, goodNormalized);
-    headHeightScore = Math.round(headHeightPercent);
-  } else {
-    // No calibration - use absolute thresholds (less accurate)
-    const expectedGood = 0.45;
-    const expectedBad = 0.15;
-    
-    headHeightPercent = mapToPercent(normalizedHeadHeight, expectedBad, expectedGood);
-    headHeightScore = Math.round(headHeightPercent);
+  if (angleInfo.category === "left-side" || angleInfo.category === "right-side") {
+    // Pure side view (>70°): Use side analysis
+    return analyzePostureSide(landmarks, angleInfo.category, calibration);
   }
 
-  if (headHeightScore < 40) {
-    issues.push("Sit up straighter - head dropping");
-  } else if (headHeightScore < 60) {
-    issues.push("Lift your head up");
-  }
-
-  // ============================================
-  // METRIC 2: SHOULDER WIDTH (20% weight)
-  // ============================================
-  let shoulderWidthScore: number;
-  let shoulderWidthPercent: number;
-  
-  if (frontCalibration) {
-    // When slouching, shoulders narrow. Map between bad (narrow) and good (wide)
-    shoulderWidthPercent = mapToPercent(
-      shoulderWidth, 
-      frontCalibration.bad.shoulderWidth, 
-      frontCalibration.good.shoulderWidth
-    );
-    shoulderWidthScore = Math.round(shoulderWidthPercent);
-    
-    if (shoulderWidthScore < 50) {
-      issues.push("Shoulders rolling forward");
-    }
-  } else {
-    // No baseline to compare against
-    shoulderWidthScore = 100;
-    shoulderWidthPercent = 100;
-  }
-
-  // ============================================
-  // METRIC 3: SHOULDER LEVEL (15% weight)
-  // ============================================
-  const shoulderTilt = Math.abs(leftShoulder.y - rightShoulder.y);
-  const normalizedShoulderTilt = shoulderTilt / Math.max(0.01, shoulderWidth);
-  
-  let shoulderLevelScore: number;
-  if (normalizedShoulderTilt <= 0.04) {
-    shoulderLevelScore = 100;
-  } else if (normalizedShoulderTilt <= 0.08) {
-    shoulderLevelScore = 60 + (0.08 - normalizedShoulderTilt) * 1000;
-  } else if (normalizedShoulderTilt <= 0.12) {
-    shoulderLevelScore = 20 + (0.12 - normalizedShoulderTilt) * 1000;
-  } else {
-    shoulderLevelScore = Math.max(0, 20 - (normalizedShoulderTilt - 0.12) * 200);
-  }
-
-  shoulderLevelScore = Math.round(Math.max(0, Math.min(100, shoulderLevelScore)));
-
-  if (shoulderLevelScore < 60) {
-    const lowerShoulder = leftShoulder.y > rightShoulder.y ? "Left" : "Right";
-    issues.push(`${lowerShoulder} shoulder dropping`);
-  }
-
-  // ============================================
-  // METRIC 4: HEAD TILT (10% weight)
-  // ============================================
-  const eyeTilt = Math.abs(leftEye.y - rightEye.y);
-  const earTilt = Math.abs(leftEar.y - rightEar.y);
-  const headTilt = (eyeTilt + earTilt) / 2;
-  const normalizedHeadTilt = headTilt / Math.max(0.01, shoulderWidth);
-  
-  let headTiltScore: number;
-  if (normalizedHeadTilt <= 0.03) {
-    headTiltScore = 100;
-  } else if (normalizedHeadTilt <= 0.07) {
-    headTiltScore = 50 + (0.07 - normalizedHeadTilt) * 1250;
-  } else {
-    headTiltScore = Math.max(0, 50 - (normalizedHeadTilt - 0.07) * 600);
-  }
-
-  headTiltScore = Math.round(Math.max(0, Math.min(100, headTiltScore)));
-
-  if (headTiltScore < 50) {
-    issues.push("Head tilting to side");
-  }
-
-  // ============================================
-  // METRIC 5: SPINE ALIGNMENT (10% weight)
-  // ============================================
-  let spineAlignmentScore = 100;
-  let spineDeviation = 0;
-  
-  const noseCenterOffset = Math.abs(nose.x - shoulderMidX) / Math.max(0.01, shoulderWidth);
-  
-  if (isVisible(leftHip, 0.3) && isVisible(rightHip, 0.3)) {
-    const hipMidX = (leftHip.x + rightHip.x) / 2;
-    const shoulderHipOffset = Math.abs(shoulderMidX - hipMidX) / Math.max(0.01, shoulderWidth);
-    spineDeviation = (noseCenterOffset + shoulderHipOffset) / 2;
-  } else {
-    spineDeviation = noseCenterOffset;
-  }
-
-  if (spineDeviation <= 0.05) {
-    spineAlignmentScore = 100;
-  } else if (spineDeviation <= 0.10) {
-    spineAlignmentScore = 50 + (0.10 - spineDeviation) * 1000;
-  } else {
-    spineAlignmentScore = Math.max(0, 50 - (spineDeviation - 0.10) * 500);
-  }
-
-  spineAlignmentScore = Math.round(Math.max(0, Math.min(100, spineAlignmentScore)));
-
-  if (spineAlignmentScore < 50) {
-    issues.push("Leaning to the side");
-  }
-
-  // ============================================
-  // COMBINED SCORE
-  // ============================================
-  // Head height is PRIMARY - it's the most reliable slouch indicator
-  // With dual calibration, this is extremely accurate
-  const weights = {
-    headHeight: 0.45,      // Primary metric (boosted with calibration)
-    shoulderWidth: 0.20,   // Secondary indicator
-    shoulderLevel: 0.15,   // Posture quality
-    headTilt: 0.10,        // Minor indicator
-    spineAlignment: 0.10,  // Overall alignment
-  };
-
-  const weightedScore =
-    headHeightScore * weights.headHeight +
-    shoulderWidthScore * weights.shoulderWidth +
-    shoulderLevelScore * weights.shoulderLevel +
-    headTiltScore * weights.headTilt +
-    spineAlignmentScore * weights.spineAlignment;
-
-  const finalScore = Math.round(Math.max(0, Math.min(100, weightedScore)));
-
-  return {
-    score: finalScore,
-    metrics: {
-      headHeightScore,
-      shoulderWidthScore,
-      shoulderLevelScore,
-      headTiltScore,
-      spineAlignmentScore,
-    },
-    message: getPostureMessage(finalScore, issues),
-    angle: "front" as ViewingAngle,
-    details: {
-      headHeight: normalizedHeadHeight,
-      headHeightPercent,
-      shoulderWidthPercent,
-      shoulderTilt: normalizedShoulderTilt,
-      headTilt: normalizedHeadTilt,
-      spineDeviation,
-    },
-    issues,
-  };
+  // Front view analysis (<20° rotation) - use extracted function
+  return analyzePostureFrontOnly(landmarks, calibration);
 }
 
 /**
