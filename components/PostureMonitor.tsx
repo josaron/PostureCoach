@@ -17,6 +17,7 @@ import {
   type ViewingAngle
 } from "@/lib/postureAnalysis";
 import {
+  unlockAudio,
   playCountdownTick,
   playCaptureSound,
   playSuccessSound,
@@ -421,11 +422,13 @@ export default function PostureMonitor() {
   }, []);
 
   // Start calibration (called from button)
-  const startCalibration = useCallback(() => {
+  const startCalibration = useCallback(async () => {
     if (!isDetecting) {
       setErrorMessage("Please ensure you are visible in the camera first");
       return;
     }
+    // Unlock audio on user gesture (required for mobile)
+    await unlockAudio();
     runCalibration();
   }, [isDetecting, runCalibration]);
 
@@ -663,6 +666,8 @@ export default function PostureMonitor() {
 
   // Start monitoring
   const startMonitoring = useCallback(async () => {
+    // Unlock audio on user gesture (required for mobile)
+    await unlockAudio();
     await initializePoseLandmarker();
     await startCamera();
   }, [initializePoseLandmarker, startCamera]);

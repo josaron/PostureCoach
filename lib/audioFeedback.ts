@@ -4,6 +4,7 @@
  */
 
 let audioContext: AudioContext | null = null;
+let isAudioUnlocked = false;
 
 // Lazily initialize AudioContext (must be triggered by user interaction)
 const getAudioContext = (): AudioContext | null => {
@@ -16,12 +17,46 @@ const getAudioContext = (): AudioContext | null => {
     }
   }
   
-  // Resume if suspended (browsers require user gesture)
-  if (audioContext?.state === "suspended") {
-    audioContext.resume();
-  }
-  
   return audioContext;
+};
+
+/**
+ * Unlock audio for mobile browsers - MUST be called during a user gesture (click/tap)
+ * This resumes the AudioContext and plays a silent sound to fully unlock on iOS
+ */
+export const unlockAudio = async (): Promise<void> => {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  
+  // Already unlocked
+  if (isAudioUnlocked && ctx.state === "running") return;
+  
+  try {
+    // Resume if suspended
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    
+    // Play a very short, nearly silent sound to fully unlock on iOS Safari
+    const oscillator = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+    oscillator.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    
+    oscillator.frequency.value = 440;
+    oscillator.type = "sine";
+    
+    const now = ctx.currentTime;
+    gainNode.gain.setValueAtTime(0.001, now); // Nearly silent
+    gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 0.01);
+    
+    oscillator.start(now);
+    oscillator.stop(now + 0.01);
+    
+    isAudioUnlocked = true;
+  } catch (error) {
+    console.warn("Failed to unlock audio:", error);
+  }
 };
 
 /**
