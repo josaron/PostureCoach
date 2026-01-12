@@ -162,24 +162,6 @@ export default function PostureMonitor() {
     }
   }, []);
 
-  // Check if user has seen tips before
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const hasSeenTips = localStorage.getItem("posturecoach-tips-seen");
-      if (!hasSeenTips) {
-        setShowTipsModal(true);
-      }
-    }
-  }, []);
-
-  // Dismiss tips modal and remember preference
-  const dismissTipsModal = useCallback(() => {
-    setShowTipsModal(false);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("posturecoach-tips-seen", "true");
-    }
-  }, []);
-
   // Initialize MediaPipe PoseLandmarker
   const initializePoseLandmarker = useCallback(async () => {
     if (poseLandmarkerRef.current) return;
@@ -698,9 +680,18 @@ export default function PostureMonitor() {
     animationFrameRef.current = requestAnimationFrame(detectPose);
   }, [showSkeleton, privacyMode, calibration, calibrationStep]);
 
-  // Start monitoring
-  const startMonitoring = useCallback(async () => {
+// Start monitoring
+  const startMonitoring = useCallback(() => {
     // Unlock audio on user gesture (required for mobile) - call sync first to preserve gesture context
+    unlockAudio();
+    // Show tips modal first, then continue with monitoring on dismiss
+    setShowTipsModal(true);
+  }, []);
+
+  // Dismiss tips modal and start monitoring
+  const dismissTipsModal = useCallback(async () => {
+    setShowTipsModal(false);
+    // Continue with monitoring after dismissing tips
     unlockAudio();
     await initializePoseLandmarker();
     await startCamera();
