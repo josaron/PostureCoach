@@ -651,7 +651,7 @@ export default function PostureMonitor() {
           // Manually draw landmarks for only the indices we want
           // (drawLandmarks() ignores visibility, so we must draw circles ourselves)
           ctx.fillStyle = primaryColor;
-          for (const idx of VISIBLE_LANDMARK_INDICES) {
+          for (const idx of Array.from(VISIBLE_LANDMARK_INDICES)) {
             const lm = landmarks[idx];
             if (lm && (lm.visibility ?? 0) > 0.3) {
               const x = lm.x * ctx.canvas.width;
