@@ -64,6 +64,7 @@ export default function PostureMonitor() {
   const [message, setMessage] = useState("Click to start monitoring");
   const [isDetecting, setIsDetecting] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(true);
+  const [privacyMode, setPrivacyMode] = useState(true);  // true = silhouette, false = video feed
   const [showMetrics, setShowMetrics] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   
@@ -414,7 +415,31 @@ export default function PostureMonitor() {
 
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    if (privacyMode) {
+      // Privacy mode: Draw dark background with subtle grid
+      ctx.fillStyle = "#0a0a0f";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.03)";
+      ctx.lineWidth = 1;
+      const gridSize = 40;
+      for (let x = 0; x <= canvas.width; x += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvas.height);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= canvas.height; y += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(canvas.width, y);
+        ctx.stroke();
+      }
+    } else {
+      // Video mode: Clear canvas to transparent for overlay
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
 
     const startTimeMs = performance.now();
     const results = poseLandmarkerRef.current.detectForVideo(video, startTimeMs);
@@ -444,21 +469,131 @@ export default function PostureMonitor() {
         setMessage(analysis.message);
       }
 
-      // Draw skeleton if enabled
+      // Draw visualization when enabled
       if (showSkeleton && results.landmarks[0]) {
-        const drawingUtils = new DrawingUtils(ctx);
+        // Color based on posture score
+        const primaryColor = score >= 70 
+          ? "rgba(52, 211, 153, 0.9)"   // emerald for good posture
+          : score >= 40 
+            ? "rgba(251, 191, 36, 0.9)"  // amber for moderate
+            : "rgba(239, 68, 68, 0.9)";   // red for poor
         
-        drawingUtils.drawConnectors(
-          results.landmarks[0],
-          PoseLandmarker.POSE_CONNECTIONS,
-          { color: "rgba(255, 255, 255, 0.3)", lineWidth: 2 }
-        );
-        
-        drawingUtils.drawLandmarks(results.landmarks[0], {
-          color: "rgba(139, 92, 246, 0.8)",
-          lineWidth: 1,
-          radius: 4,
-        });
+        const fillColor = score >= 70 
+          ? "rgba(52, 211, 153, 0.3)"
+          : score >= 40 
+            ? "rgba(251, 191, 36, 0.3)"
+            : "rgba(239, 68, 68, 0.3)";
+
+        if (privacyMode) {
+          // Privacy mode: Draw human silhouette
+          const w = canvas.width;
+          const h = canvas.height;
+          const lm = landmarks;
+
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+
+          // Helper to get pixel coords
+          const px = (idx: number) => lm[idx].x * w;
+          const py = (idx: number) => lm[idx].y * h;
+
+          // Helper to draw a thick limb segment
+          const drawLimb = (from: number, to: number, thickness: number) => {
+            ctx.beginPath();
+            ctx.moveTo(px(from), py(from));
+            ctx.lineTo(px(to), py(to));
+            ctx.lineWidth = thickness;
+            ctx.strokeStyle = primaryColor;
+            ctx.stroke();
+          };
+
+          // Helper to draw joint circle
+          const drawJoint = (idx: number, radius: number) => {
+            ctx.beginPath();
+            ctx.arc(px(idx), py(idx), radius, 0, Math.PI * 2);
+            ctx.fillStyle = primaryColor;
+            ctx.fill();
+          };
+
+          // === HEAD ===
+          const leftEar = lm[7];
+          const rightEar = lm[8];
+          const headWidth = Math.abs(leftEar.x - rightEar.x) * w;
+          const headRadius = Math.max(headWidth * 0.7, 25);
+          const headCenterY = py(0) - headRadius * 0.2;
+          
+          ctx.beginPath();
+          ctx.arc(px(0), headCenterY, headRadius, 0, Math.PI * 2);
+          ctx.fillStyle = fillColor;
+          ctx.fill();
+          ctx.strokeStyle = primaryColor;
+          ctx.lineWidth = 3;
+          ctx.stroke();
+
+          // === NECK ===
+          const shoulderMidX = (px(11) + px(12)) / 2;
+          const shoulderMidY = (py(11) + py(12)) / 2;
+          ctx.beginPath();
+          ctx.moveTo(px(0), headCenterY + headRadius * 0.8);
+          ctx.lineTo(shoulderMidX, shoulderMidY);
+          ctx.lineWidth = 10;
+          ctx.strokeStyle = primaryColor;
+          ctx.stroke();
+
+          // === TORSO ===
+          ctx.beginPath();
+          ctx.moveTo(px(11), py(11));
+          ctx.lineTo(px(12), py(12));
+          ctx.lineTo(px(24), py(24));
+          ctx.lineTo(px(23), py(23));
+          ctx.closePath();
+          ctx.fillStyle = fillColor;
+          ctx.fill();
+          ctx.strokeStyle = primaryColor;
+          ctx.lineWidth = 3;
+          ctx.stroke();
+
+          // === ARMS ===
+          drawLimb(11, 13, 12);
+          drawLimb(12, 14, 12);
+          drawLimb(13, 15, 10);
+          drawLimb(14, 16, 10);
+          
+          // === LEGS ===
+          drawLimb(23, 25, 14);
+          drawLimb(24, 26, 14);
+          drawLimb(25, 27, 12);
+          drawLimb(26, 28, 12);
+
+          // === JOINTS ===
+          drawJoint(11, 10);
+          drawJoint(12, 10);
+          drawJoint(13, 8);
+          drawJoint(14, 8);
+          drawJoint(15, 7);
+          drawJoint(16, 7);
+          drawJoint(23, 10);
+          drawJoint(24, 10);
+          drawJoint(25, 9);
+          drawJoint(26, 9);
+          drawJoint(27, 7);
+          drawJoint(28, 7);
+        } else {
+          // Video mode: Draw skeleton overlay
+          const drawingUtils = new DrawingUtils(ctx);
+          
+          drawingUtils.drawConnectors(
+            results.landmarks[0],
+            PoseLandmarker.POSE_CONNECTIONS,
+            { color: primaryColor, lineWidth: 3 }
+          );
+          
+          drawingUtils.drawLandmarks(results.landmarks[0], {
+            color: primaryColor,
+            lineWidth: 2,
+            radius: 5,
+          });
+        }
       }
     } else {
       setIsDetecting(false);
@@ -467,7 +602,7 @@ export default function PostureMonitor() {
     }
 
     animationFrameRef.current = requestAnimationFrame(detectPose);
-  }, [showSkeleton, calibration, calibrationStep]);
+  }, [showSkeleton, privacyMode, calibration, calibrationStep]);
 
   // Start monitoring
   const startMonitoring = useCallback(async () => {
@@ -547,20 +682,22 @@ export default function PostureMonitor() {
 
   // Video container with overlays (shared between layouts)
   const videoContainer = (
-    <div className="relative w-full h-full rounded-2xl overflow-hidden bg-gray-900/50 backdrop-blur-sm border border-white/10">
-      {/* Video element */}
+    <div className="relative w-full h-full rounded-2xl overflow-hidden bg-gray-900 border border-white/10">
+      {/* Video element - visible in video mode, hidden in privacy mode */}
       <video
         ref={videoRef}
-        className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]"
+        className={`absolute inset-0 w-full h-full object-cover transform scale-x-[-1] ${
+          privacyMode ? "opacity-0 pointer-events-none" : ""
+        }`}
         autoPlay
         playsInline
         muted
       />
 
-      {/* Canvas overlay for skeleton */}
+      {/* Canvas - shows silhouette in privacy mode, skeleton overlay in video mode */}
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1] pointer-events-none"
+        className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]"
       />
 
       {/* Calibration overlay - Step 1: Good posture */}
@@ -654,6 +791,51 @@ export default function PostureMonitor() {
             className="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 rounded-lg text-red-400 text-sm font-medium transition-all"
           >
             Try Again
+          </button>
+        </div>
+      )}
+
+      {/* Corner pill group - Privacy toggle + Skeleton toggle */}
+      {cameraState === "active" && calibrationStep === "idle" && (
+        <div className="absolute top-2 left-2 flex items-center gap-0.5 p-0.5 bg-gray-900/80 backdrop-blur-sm border border-white/10 rounded-full">
+          {/* Privacy/Video toggle */}
+          <button
+            onClick={() => setPrivacyMode(!privacyMode)}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full transition-all ${
+              privacyMode 
+                ? "bg-emerald-500/30 text-emerald-400" 
+                : "text-gray-400 hover:text-gray-300"
+            }`}
+            title={privacyMode ? "Privacy mode (silhouette)" : "Video mode"}
+          >
+            {privacyMode ? (
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              </svg>
+            ) : (
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+            )}
+            <span className="text-xs font-medium">{privacyMode ? "Privacy" : "Video"}</span>
+          </button>
+
+          {/* Divider */}
+          <div className="w-px h-4 bg-white/10" />
+
+          {/* Skeleton toggle (icon-only) */}
+          <button
+            onClick={() => setShowSkeleton(!showSkeleton)}
+            className={`flex items-center justify-center w-7 h-7 rounded-full transition-all ${
+              showSkeleton 
+                ? "bg-emerald-500/30 text-emerald-400" 
+                : "text-gray-400 hover:text-gray-300"
+            }`}
+            title={showSkeleton ? "Hide body overlay" : "Show body overlay"}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+            </svg>
           </button>
         </div>
       )}
@@ -763,7 +945,7 @@ export default function PostureMonitor() {
           <button
             onClick={startCalibration}
             disabled={!isDetecting}
-            className="touch-target flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-all bg-gray-700/50 text-gray-300 hover:bg-gray-700 border border-gray-600/50 disabled:opacity-50 disabled:cursor-not-allowed w-full"
+            className="touch-target flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-all bg-gray-700/50 text-gray-300 hover:bg-gray-700 border border-gray-600/50 disabled:opacity-50 disabled:cursor-not-allowed flex-1"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -771,35 +953,19 @@ export default function PostureMonitor() {
             Recalibrate
           </button>
 
-          <div className={`flex gap-2 ${isLandscape ? 'w-full' : ''}`}>
-            <button
-              onClick={() => setShowSkeleton(!showSkeleton)}
-              className={`touch-target flex-1 flex items-center justify-center gap-1 px-2 py-2 rounded-lg text-xs transition-all ${
-                showSkeleton 
-                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
-                  : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-              </svg>
-              {!isLandscape && "Skeleton"}
-            </button>
-
-            <button
-              onClick={() => setShowMetrics(!showMetrics)}
-              className={`touch-target flex-1 flex items-center justify-center gap-1 px-2 py-2 rounded-lg text-xs transition-all ${
-                showMetrics 
-                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
-                  : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-              {!isLandscape && "Metrics"}
-            </button>
-          </div>
+          <button
+            onClick={() => setShowMetrics(!showMetrics)}
+            className={`touch-target flex items-center justify-center gap-1 px-3 py-2 rounded-lg text-xs transition-all flex-1 ${
+              showMetrics 
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' 
+                : 'bg-gray-700/50 text-gray-400 border border-gray-600/50 hover:text-gray-300'
+            }`}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+            {!isLandscape && "Metrics"}
+          </button>
         </div>
       )}
     </div>
