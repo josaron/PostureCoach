@@ -28,6 +28,41 @@ import {
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 
+// Custom pose connections - upper body only (no arms below elbow, no legs below knee)
+// This prevents MediaPipe from drawing hallucinated arm/leg positions when they're out of frame
+const UPPER_BODY_CONNECTIONS: Array<{ start: number; end: number }> = [
+  // Face connections
+  { start: 0, end: 1 },   // nose to left eye inner
+  { start: 1, end: 2 },   // left eye inner to left eye
+  { start: 2, end: 3 },   // left eye to left eye outer
+  { start: 0, end: 4 },   // nose to right eye inner
+  { start: 4, end: 5 },   // right eye inner to right eye
+  { start: 5, end: 6 },   // right eye to right eye outer
+  { start: 3, end: 7 },   // left eye outer to left ear
+  { start: 6, end: 8 },   // right eye outer to right ear
+  { start: 9, end: 10 },  // mouth left to mouth right
+  
+  // Shoulders
+  { start: 11, end: 12 }, // left shoulder to right shoulder
+  
+  // Neck area (connect face to body)
+  { start: 7, end: 11 },  // left ear to left shoulder (approximates neck)
+  { start: 8, end: 12 },  // right ear to right shoulder
+  
+  // Upper arms (shoulder to elbow only)
+  { start: 11, end: 13 }, // left shoulder to left elbow
+  { start: 12, end: 14 }, // right shoulder to right elbow
+  
+  // Torso
+  { start: 11, end: 23 }, // left shoulder to left hip
+  { start: 12, end: 24 }, // right shoulder to right hip
+  { start: 23, end: 24 }, // left hip to right hip
+  
+  // Upper legs (hip to knee only)
+  { start: 23, end: 25 }, // left hip to left knee
+  { start: 24, end: 26 }, // right hip to right knee
+];
+
 type CameraState = "idle" | "requesting" | "active" | "denied" | "error";
 type CalibrationStep = "idle" | "waiting" | "countdown-good" | "countdown-bad" | "complete" | "failed";
 
@@ -422,13 +457,13 @@ export default function PostureMonitor() {
   }, []);
 
   // Start calibration (called from button)
-  const startCalibration = useCallback(async () => {
+  const startCalibration = useCallback(() => {
     if (!isDetecting) {
       setErrorMessage("Please ensure you are visible in the camera first");
       return;
     }
-    // Unlock audio on user gesture (required for mobile)
-    await unlockAudio();
+    // Unlock audio on user gesture (required for mobile) - don't await to preserve gesture context
+    unlockAudio();
     runCalibration();
   }, [isDetecting, runCalibration]);
 
@@ -613,42 +648,50 @@ export default function PostureMonitor() {
           ctx.lineWidth = 3;
           ctx.stroke();
 
-          // === ARMS ===
+          // === ARMS (upper arm only - shoulder to elbow) ===
           drawLimb(11, 13, 12);
           drawLimb(12, 14, 12);
-          drawLimb(13, 15, 10);
-          drawLimb(14, 16, 10);
+          // Excluded: forearms (13->15, 14->16) - often out of frame and hallucinated
           
-          // === LEGS ===
+          // === LEGS (upper leg only - hip to knee) ===
           drawLimb(23, 25, 14);
           drawLimb(24, 26, 14);
-          drawLimb(25, 27, 12);
-          drawLimb(26, 28, 12);
+          // Excluded: lower legs (25->27, 26->28) - often out of frame and hallucinated
 
-          // === JOINTS ===
-          drawJoint(11, 10);
-          drawJoint(12, 10);
-          drawJoint(13, 8);
-          drawJoint(14, 8);
-          drawJoint(15, 7);
-          drawJoint(16, 7);
-          drawJoint(23, 10);
-          drawJoint(24, 10);
-          drawJoint(25, 9);
-          drawJoint(26, 9);
-          drawJoint(27, 7);
-          drawJoint(28, 7);
+          // === JOINTS (upper body only) ===
+          drawJoint(11, 10); // left shoulder
+          drawJoint(12, 10); // right shoulder
+          drawJoint(13, 8);  // left elbow
+          drawJoint(14, 8);  // right elbow
+          // Excluded: wrists (15, 16) and ankles (27, 28)
+          drawJoint(23, 10); // left hip
+          drawJoint(24, 10); // right hip
+          drawJoint(25, 9);  // left knee
+          drawJoint(26, 9);  // right knee
         } else {
-          // Video mode: Draw skeleton overlay
+          // Video mode: Draw skeleton overlay (upper body only)
           const drawingUtils = new DrawingUtils(ctx);
+          const landmarks = results.landmarks[0];
           
+          // Draw custom connections (upper body only - no arms below elbow, no legs below knee)
           drawingUtils.drawConnectors(
-            results.landmarks[0],
-            PoseLandmarker.POSE_CONNECTIONS,
+            landmarks,
+            UPPER_BODY_CONNECTIONS,
             { color: primaryColor, lineWidth: 3 }
           );
           
-          drawingUtils.drawLandmarks(results.landmarks[0], {
+          // Only draw landmarks for upper body (indices 0-14 for face/shoulders/elbows, 23-26 for hips/knees)
+          const upperBodyIndices = new Set([
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, // Face
+            11, 12, 13, 14,                    // Shoulders and elbows
+            23, 24, 25, 26                     // Hips and knees
+          ]);
+          
+          const upperBodyLandmarks = landmarks.map((lm, idx) => 
+            upperBodyIndices.has(idx) ? lm : { ...lm, visibility: 0 }
+          );
+          
+          drawingUtils.drawLandmarks(upperBodyLandmarks, {
             color: primaryColor,
             lineWidth: 2,
             radius: 5,
@@ -666,8 +709,8 @@ export default function PostureMonitor() {
 
   // Start monitoring
   const startMonitoring = useCallback(async () => {
-    // Unlock audio on user gesture (required for mobile)
-    await unlockAudio();
+    // Unlock audio on user gesture (required for mobile) - call sync first to preserve gesture context
+    unlockAudio();
     await initializePoseLandmarker();
     await startCamera();
   }, [initializePoseLandmarker, startCamera]);

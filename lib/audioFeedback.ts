@@ -23,8 +23,10 @@ const getAudioContext = (): AudioContext | null => {
 /**
  * Unlock audio for mobile browsers - MUST be called during a user gesture (click/tap)
  * This resumes the AudioContext and plays a silent sound to fully unlock on iOS
+ * 
+ * IMPORTANT: Call this synchronously (don't await) to preserve the user gesture context
  */
-export const unlockAudio = async (): Promise<void> => {
+export const unlockAudio = (): void => {
   const ctx = getAudioContext();
   if (!ctx) return;
   
@@ -32,12 +34,14 @@ export const unlockAudio = async (): Promise<void> => {
   if (isAudioUnlocked && ctx.state === "running") return;
   
   try {
-    // Resume if suspended
+    // Resume if suspended - this returns a promise but we don't await
+    // The resume will happen async but the gesture context is preserved
     if (ctx.state === "suspended") {
-      await ctx.resume();
+      ctx.resume().catch((e) => console.warn("AudioContext resume failed:", e));
     }
     
     // Play a very short, nearly silent sound to fully unlock on iOS Safari
+    // This must happen synchronously within the gesture handler
     const oscillator = ctx.createOscillator();
     const gainNode = ctx.createGain();
     oscillator.connect(gainNode);
