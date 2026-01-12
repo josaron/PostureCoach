@@ -22,7 +22,7 @@ const getAudioContext = (): AudioContext | null => {
 
 /**
  * Unlock audio for mobile browsers - MUST be called during a user gesture (click/tap)
- * Plays an audible "ready" beep to fully unlock AudioContext on iOS
+ * Uses the iOS-compatible buffer source pattern to unlock AudioContext
  * 
  * IMPORTANT: Call this synchronously (don't await) to preserve the user gesture context
  */
@@ -34,30 +34,25 @@ export const unlockAudio = (): void => {
   if (isAudioUnlocked && ctx.state === "running") return;
   
   try {
-    // Resume if suspended - this returns a promise but we don't await
-    // The resume will happen async but the gesture context is preserved
+    // iOS unlock pattern: Play an empty buffer source FIRST
+    // This synchronously unlocks the AudioContext during the gesture
+    // Oscillators don't work for unlocking on iOS - must use buffer source
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+    
+    // Resume if suspended - call after buffer source to ensure unlock
     if (ctx.state === "suspended") {
       ctx.resume().catch((e) => console.warn("AudioContext resume failed:", e));
     }
     
-    // Play an audible "ready" beep to fully unlock on iOS Safari
-    // Nearly-silent sounds don't properly unlock on all iOS versions
-    // This serves as audio feedback that the app is responding
-    const oscillator = ctx.createOscillator();
-    const gainNode = ctx.createGain();
-    oscillator.connect(gainNode);
-    gainNode.connect(ctx.destination);
-    
-    oscillator.frequency.value = 660; // Pleasant tone
-    oscillator.type = "sine";
-    
-    const now = ctx.currentTime;
-    // Short audible beep with quick fade out
-    gainNode.gain.setValueAtTime(0.15, now);
-    gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
-    
-    oscillator.start(now);
-    oscillator.stop(now + 0.08);
+    // Now play an audible "ready" beep as feedback
+    // This should work now that the context is unlocked
+    setTimeout(() => {
+      playBeep(660, 80, 0.15);
+    }, 10);
     
     isAudioUnlocked = true;
   } catch (error) {

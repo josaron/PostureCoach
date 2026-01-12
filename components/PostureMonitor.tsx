@@ -28,8 +28,8 @@ import {
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 
-// Custom pose connections - upper body only (no arms below elbow, no legs below knee)
-// This prevents MediaPipe from drawing hallucinated arm/leg positions when they're out of frame
+// Custom pose connections - face and shoulders only (landmarks 0-12)
+// Excludes all body landmarks below shoulders to prevent hallucinated positions
 const UPPER_BODY_CONNECTIONS: Array<{ start: number; end: number }> = [
   // Face connections
   { start: 0, end: 1 },   // nose to left eye inner
@@ -44,31 +44,13 @@ const UPPER_BODY_CONNECTIONS: Array<{ start: number; end: number }> = [
   
   // Shoulders
   { start: 11, end: 12 }, // left shoulder to right shoulder
-  
-  // Neck area (connect face to body)
-  { start: 7, end: 11 },  // left ear to left shoulder (approximates neck)
-  { start: 8, end: 12 },  // right ear to right shoulder
-  
-  // Upper arms (shoulder to elbow only)
-  { start: 11, end: 13 }, // left shoulder to left elbow
-  { start: 12, end: 14 }, // right shoulder to right elbow
-  
-  // Torso
-  { start: 11, end: 23 }, // left shoulder to left hip
-  { start: 12, end: 24 }, // right shoulder to right hip
-  { start: 23, end: 24 }, // left hip to right hip
-  
-  // Upper legs (hip to knee only)
-  { start: 23, end: 25 }, // left hip to left knee
-  { start: 24, end: 26 }, // right hip to right knee
 ];
 
-// Landmarks to draw - only upper body (no wrists, hands, ankles, feet)
+// Only landmarks 0-12: face (nose, eyes, ears, mouth) + shoulders
 // drawLandmarks() ignores visibility, so we must manually draw only these indices
 const VISIBLE_LANDMARK_INDICES = new Set([
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, // Face (nose, eyes, ears, mouth)
-  11, 12, 13, 14,                    // Shoulders and elbows
-  23, 24, 25, 26,                    // Hips and knees
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, // Face
+  11, 12,                            // Shoulders
 ]);
 
 type CameraState = "idle" | "requesting" | "active" | "denied" | "error";
@@ -643,39 +625,17 @@ export default function PostureMonitor() {
           ctx.strokeStyle = primaryColor;
           ctx.stroke();
 
-          // === TORSO ===
+          // === SHOULDERS LINE ===
           ctx.beginPath();
           ctx.moveTo(px(11), py(11));
           ctx.lineTo(px(12), py(12));
-          ctx.lineTo(px(24), py(24));
-          ctx.lineTo(px(23), py(23));
-          ctx.closePath();
-          ctx.fillStyle = fillColor;
-          ctx.fill();
+          ctx.lineWidth = 8;
           ctx.strokeStyle = primaryColor;
-          ctx.lineWidth = 3;
           ctx.stroke();
 
-          // === ARMS (upper arm only - shoulder to elbow) ===
-          drawLimb(11, 13, 12);
-          drawLimb(12, 14, 12);
-          // Excluded: forearms (13->15, 14->16) - often out of frame and hallucinated
-          
-          // === LEGS (upper leg only - hip to knee) ===
-          drawLimb(23, 25, 14);
-          drawLimb(24, 26, 14);
-          // Excluded: lower legs (25->27, 26->28) - often out of frame and hallucinated
-
-          // === JOINTS (upper body only) ===
+          // === JOINTS (shoulders only) ===
           drawJoint(11, 10); // left shoulder
           drawJoint(12, 10); // right shoulder
-          drawJoint(13, 8);  // left elbow
-          drawJoint(14, 8);  // right elbow
-          // Excluded: wrists (15, 16) and ankles (27, 28)
-          drawJoint(23, 10); // left hip
-          drawJoint(24, 10); // right hip
-          drawJoint(25, 9);  // left knee
-          drawJoint(26, 9);  // right knee
         } else {
           // Video mode: Draw skeleton overlay (upper body only)
           const drawingUtils = new DrawingUtils(ctx);
