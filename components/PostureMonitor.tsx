@@ -10,11 +10,13 @@ import {
   capturePostureMeasurement,
   captureSidePostureMeasurement,
   detectViewingAngle,
+  classifyPosture,
   type PostureCalibration,
   type PostureMeasurement,
   type SidePostureMeasurement,
   type PostureMetrics,
-  type ViewingAngle
+  type ViewingAngle,
+  type PostureCategoryInfo
 } from "@/lib/postureAnalysis";
 import {
   unlockAudio,
@@ -96,6 +98,7 @@ export default function PostureMonitor() {
   const [cameraState, setCameraState] = useState<CameraState>("idle");
   const [isModelLoading, setIsModelLoading] = useState(false);
   const [score, setScore] = useState(50);
+  const [categoryInfo, setCategoryInfo] = useState<PostureCategoryInfo>(classifyPosture(50));
   const [metrics, setMetrics] = useState<PostureMetrics>(defaultMetrics);
   const [message, setMessage] = useState("Click to start monitoring");
   const [isDetecting, setIsDetecting] = useState(false);
@@ -555,6 +558,7 @@ export default function PostureMonitor() {
       lastMetricsRef.current = smoothedMetrics;
 
       setScore(smoothedScore);
+      setCategoryInfo(analysis.categoryInfo);
       setMetrics(smoothedMetrics);
       
       // Don't override calibration messages
@@ -1059,7 +1063,7 @@ export default function PostureMonitor() {
 
       {/* Gauge */}
       {cameraState === "active" && !isCalibrating && calibrationStep !== "failed" && (
-        <PostureGauge score={score} size={gaugeSize} />
+        <PostureGauge score={score} size={gaugeSize} categoryInfo={categoryInfo} />
       )}
 
       {/* Metrics panel */}

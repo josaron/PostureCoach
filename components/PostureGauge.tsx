@@ -1,13 +1,16 @@
 "use client";
 
-import { getScoreColor } from "@/lib/postureAnalysis";
+import { getScoreColor, PostureCategoryInfo, classifyPosture } from "@/lib/postureAnalysis";
 
 interface PostureGaugeProps {
   score: number;
   size?: number;
+  categoryInfo?: PostureCategoryInfo;
 }
 
-export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
+export default function PostureGauge({ score, size = 200, categoryInfo }: PostureGaugeProps) {
+  // Use provided categoryInfo or derive from score
+  const category = categoryInfo || classifyPosture(score);
   // Scale stroke and indicator based on size
   const strokeWidth = Math.max(6, size * 0.06);
   const radius = (size - strokeWidth) / 2;
@@ -88,8 +91,11 @@ export default function PostureGauge({ score, size = 200 }: PostureGaugeProps) {
         >
           {score}
         </span>
-        <span className={`text-gray-400 ${labelSize} font-medium tracking-wide`}>
-          POSTURE SCORE
+        <span 
+          className={`${labelSize} font-semibold tracking-wide posture-transition`}
+          style={{ color: category.color }}
+        >
+          {category.label.toUpperCase()}
         </span>
       </div>
     </div>

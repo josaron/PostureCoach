@@ -30,6 +30,43 @@ const LANDMARKS = {
 // Viewing angle types for multi-angle support
 export type ViewingAngle = "front" | "left-side" | "right-side" | "unknown";
 
+// Posture classification categories
+export type PostureCategory = 
+  | "poor"        // Below calibration range (< 0%)
+  | "slouching"   // Bottom 25% (0-25%)
+  | "okay"        // 26-50%
+  | "solid"       // 51-75%
+  | "excellent"   // Top 25% (76-100%)
+  | "impeccable"; // Above calibration range (> 100%)
+
+export interface PostureCategoryInfo {
+  category: PostureCategory;
+  label: string;
+  color: string;
+}
+
+/**
+ * Classify a raw (unclamped) percentage into a posture category
+ */
+export function classifyPosture(rawPercent: number): PostureCategoryInfo {
+  if (rawPercent < 0) {
+    return { category: "poor", label: "Poor", color: "hsl(0, 70%, 50%)" };
+  }
+  if (rawPercent <= 25) {
+    return { category: "slouching", label: "Slouching", color: "hsl(15, 70%, 50%)" };
+  }
+  if (rawPercent <= 50) {
+    return { category: "okay", label: "Okay", color: "hsl(40, 70%, 50%)" };
+  }
+  if (rawPercent <= 75) {
+    return { category: "solid", label: "Solid", color: "hsl(75, 70%, 50%)" };
+  }
+  if (rawPercent <= 100) {
+    return { category: "excellent", label: "Excellent", color: "hsl(100, 70%, 50%)" };
+  }
+  return { category: "impeccable", label: "Impeccable", color: "hsl(180, 70%, 50%)" };
+}
+
 // Extended viewing angle info with continuous rotation
 export interface ViewingAngleInfo {
   category: ViewingAngle;
@@ -52,6 +89,8 @@ export interface PostureAnalysisResult {
   metrics: PostureMetrics;
   message: string;
   angle: ViewingAngle;
+  categoryInfo: PostureCategoryInfo;  // Posture classification
+  rawPercent: number;                  // Unclamped percentage (can be <0 or >100)
   details: {
     headHeight: number;           // Current normalized head height
     headHeightPercent: number;    // 0-100% between bad and good posture
@@ -627,6 +666,8 @@ function analyzePostureSide(
     },
     message: "Position yourself in side view",
     angle: side,
+    categoryInfo: classifyPosture(50),
+    rawPercent: 50,
     details: {
       headHeight: 0,
       headHeightPercent: 50,
@@ -757,6 +798,8 @@ function analyzePostureSide(
     verticalScore * 0.20;         // Tertiary: vertical position
 
   const finalScore = Math.round(Math.max(0, Math.min(100, weightedScore)));
+  // For side view, use the weighted score as raw percent (already represents position in range)
+  const rawPercent = weightedScore;
 
   return {
     score: finalScore,
@@ -769,6 +812,8 @@ function analyzePostureSide(
     },
     message: getPostureMessage(finalScore, issues),
     angle: side,
+    categoryInfo: classifyPosture(rawPercent),
+    rawPercent,
     details: {
       headHeight: normalizedVertical,
       headHeightPercent: verticalScore,
@@ -874,11 +919,17 @@ function analyzePostureIntermediate(
     forwardHeadOffset: sideResult.details.forwardHeadOffset, // From side analysis
   };
   
+  // Interpolate raw percent for category classification
+  const interpolatedRawPercent = 
+    frontResult.rawPercent * frontWeight + sideResult.rawPercent * sideWeight;
+  
   return {
     score: interpolatedScore,
     metrics: interpolatedMetrics,
     message: getPostureMessage(interpolatedScore, allIssues),
     angle: angleInfo.category,
+    categoryInfo: classifyPosture(interpolatedRawPercent),
+    rawPercent: interpolatedRawPercent,
     details: interpolatedDetails,
     issues: allIssues.slice(0, 2), // Limit to top 2 issues
   };
@@ -903,6 +954,8 @@ function analyzePostureFrontOnly(
     },
     message: "Position yourself in view",
     angle: "front",
+    categoryInfo: classifyPosture(50),
+    rawPercent: 50,
     details: {
       headHeight: 0,
       headHeightPercent: 50,
@@ -951,16 +1004,19 @@ function analyzePostureFrontOnly(
   // ============================================
   let headHeightScore: number;
   let headHeightPercent: number;
+  let headHeightRawPercent: number; // Unclamped for category classification
 
   if (frontCalibration) {
     const goodNormalized = frontCalibration.good.headHeight / Math.max(0.01, frontCalibration.good.shoulderWidth);
     const badNormalized = frontCalibration.bad.headHeight / Math.max(0.01, frontCalibration.bad.shoulderWidth);
-    headHeightPercent = mapToPercent(normalizedHeadHeight, badNormalized, goodNormalized);
+    headHeightRawPercent = mapToPercentRaw(normalizedHeadHeight, badNormalized, goodNormalized);
+    headHeightPercent = Math.max(0, Math.min(100, headHeightRawPercent));
     headHeightScore = Math.round(headHeightPercent);
   } else {
     const expectedGood = 0.45;
     const expectedBad = 0.15;
-    headHeightPercent = mapToPercent(normalizedHeadHeight, expectedBad, expectedGood);
+    headHeightRawPercent = mapToPercentRaw(normalizedHeadHeight, expectedBad, expectedGood);
+    headHeightPercent = Math.max(0, Math.min(100, headHeightRawPercent));
     headHeightScore = Math.round(headHeightPercent);
   }
 
@@ -1088,6 +1144,9 @@ function analyzePostureFrontOnly(
     spineAlignmentScore * weights.spineAlignment;
 
   const finalScore = Math.round(Math.max(0, Math.min(100, weightedScore)));
+  
+  // Use headHeightRawPercent for category since it's the primary calibrated metric
+  const rawPercent = headHeightRawPercent;
 
   return {
     score: finalScore,
@@ -1100,6 +1159,8 @@ function analyzePostureFrontOnly(
     },
     message: getPostureMessage(finalScore, issues),
     angle: "front" as ViewingAngle,
+    categoryInfo: classifyPosture(rawPercent),
+    rawPercent,
     details: {
       headHeight: normalizedHeadHeight,
       headHeightPercent,
@@ -1158,15 +1219,23 @@ export function capturePostureMeasurement(
 }
 
 /**
- * Map a value to a percentage between bad (0%) and good (100%)
+ * Map a value to a raw percentage between bad (0%) and good (100%)
+ * Returns unclamped value (can be <0 or >100)
  */
-function mapToPercent(current: number, bad: number, good: number): number {
-  // Ensure good > bad (good posture = higher head, wider shoulders)
+function mapToPercentRaw(current: number, bad: number, good: number): number {
   const range = good - bad;
   if (Math.abs(range) < 0.001) return 50; // No meaningful range
   
-  const percent = ((current - bad) / range) * 100;
-  return Math.max(0, Math.min(100, percent));
+  return ((current - bad) / range) * 100;
+}
+
+/**
+ * Map a value to a percentage between bad (0%) and good (100%)
+ * Returns clamped value (0-100)
+ */
+function mapToPercent(current: number, bad: number, good: number): number {
+  const raw = mapToPercentRaw(current, bad, good);
+  return Math.max(0, Math.min(100, raw));
 }
 
 /**
@@ -1192,6 +1261,8 @@ export function analyzePosture(
     },
     message: "No pose detected",
     angle: "unknown",
+    categoryInfo: classifyPosture(0),
+    rawPercent: 0,
     details: {
       headHeight: 0,
       headHeightPercent: 50,
