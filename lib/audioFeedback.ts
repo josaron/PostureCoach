@@ -22,7 +22,7 @@ const getAudioContext = (): AudioContext | null => {
 
 /**
  * Unlock audio for mobile browsers - MUST be called during a user gesture (click/tap)
- * This resumes the AudioContext and plays a silent sound to fully unlock on iOS
+ * Plays an audible "ready" beep to fully unlock AudioContext on iOS
  * 
  * IMPORTANT: Call this synchronously (don't await) to preserve the user gesture context
  */
@@ -40,22 +40,24 @@ export const unlockAudio = (): void => {
       ctx.resume().catch((e) => console.warn("AudioContext resume failed:", e));
     }
     
-    // Play a very short, nearly silent sound to fully unlock on iOS Safari
-    // This must happen synchronously within the gesture handler
+    // Play an audible "ready" beep to fully unlock on iOS Safari
+    // Nearly-silent sounds don't properly unlock on all iOS versions
+    // This serves as audio feedback that the app is responding
     const oscillator = ctx.createOscillator();
     const gainNode = ctx.createGain();
     oscillator.connect(gainNode);
     gainNode.connect(ctx.destination);
     
-    oscillator.frequency.value = 440;
+    oscillator.frequency.value = 660; // Pleasant tone
     oscillator.type = "sine";
     
     const now = ctx.currentTime;
-    gainNode.gain.setValueAtTime(0.001, now); // Nearly silent
-    gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 0.01);
+    // Short audible beep with quick fade out
+    gainNode.gain.setValueAtTime(0.15, now);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
     
     oscillator.start(now);
-    oscillator.stop(now + 0.01);
+    oscillator.stop(now + 0.08);
     
     isAudioUnlocked = true;
   } catch (error) {

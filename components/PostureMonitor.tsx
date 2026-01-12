@@ -63,6 +63,14 @@ const UPPER_BODY_CONNECTIONS: Array<{ start: number; end: number }> = [
   { start: 24, end: 26 }, // right hip to right knee
 ];
 
+// Landmarks to draw - only upper body (no wrists, hands, ankles, feet)
+// drawLandmarks() ignores visibility, so we must manually draw only these indices
+const VISIBLE_LANDMARK_INDICES = new Set([
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, // Face (nose, eyes, ears, mouth)
+  11, 12, 13, 14,                    // Shoulders and elbows
+  23, 24, 25, 26,                    // Hips and knees
+]);
+
 type CameraState = "idle" | "requesting" | "active" | "denied" | "error";
 type CalibrationStep = "idle" | "waiting" | "countdown-good" | "countdown-bad" | "complete" | "failed";
 
@@ -680,22 +688,19 @@ export default function PostureMonitor() {
             { color: primaryColor, lineWidth: 3 }
           );
           
-          // Only draw landmarks for upper body (indices 0-14 for face/shoulders/elbows, 23-26 for hips/knees)
-          const upperBodyIndices = new Set([
-            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, // Face
-            11, 12, 13, 14,                    // Shoulders and elbows
-            23, 24, 25, 26                     // Hips and knees
-          ]);
-          
-          const upperBodyLandmarks = landmarks.map((lm, idx) => 
-            upperBodyIndices.has(idx) ? lm : { ...lm, visibility: 0 }
-          );
-          
-          drawingUtils.drawLandmarks(upperBodyLandmarks, {
-            color: primaryColor,
-            lineWidth: 2,
-            radius: 5,
-          });
+          // Manually draw landmarks for only the indices we want
+          // (drawLandmarks() ignores visibility, so we must draw circles ourselves)
+          ctx.fillStyle = primaryColor;
+          for (const idx of VISIBLE_LANDMARK_INDICES) {
+            const lm = landmarks[idx];
+            if (lm && (lm.visibility ?? 0) > 0.3) {
+              const x = lm.x * ctx.canvas.width;
+              const y = lm.y * ctx.canvas.height;
+              ctx.beginPath();
+              ctx.arc(x, y, 5, 0, 2 * Math.PI);
+              ctx.fill();
+            }
+          }
         }
       }
     } else {
