@@ -179,126 +179,141 @@ function estimateRotationFromFace(landmarks: NormalizedLandmark[]): { angle: num
   
   let rotationSignals: { angle: number; weight: number }[] = [];
   
-  // ===========================================
-  // SIGNAL 1: EYE WIDTH (Primary geometric signal)
-  // ===========================================
-  // In front view, eyes are spread apart (~0.08-0.15 in normalized coords)
-  // In side view, eyes appear very close together (~0.01-0.04)
-  const eyeWidth = Math.abs(leftEye.x - rightEye.x);
-  const outerEyeWidth = Math.abs(leftEyeOuter.x - rightEyeOuter.x);
-  
-  // Use the larger of inner/outer eye width for robustness
-  const effectiveEyeWidth = Math.max(eyeWidth, outerEyeWidth);
-  
-  // Typical front-view eye width is ~0.10-0.12
-  // Side view compresses this to ~0.02-0.04
-  const frontEyeWidth = 0.10;
-  const sideEyeWidth = 0.025;
-  
-  if (effectiveEyeWidth < frontEyeWidth) {
-    // Eyes are narrower than front view - indicates rotation
-    // Map eye width to angle: frontEyeWidth -> 0°, sideEyeWidth -> 90°
-    const widthRatio = (effectiveEyeWidth - sideEyeWidth) / (frontEyeWidth - sideEyeWidth);
-    const clampedRatio = Math.max(0, Math.min(1, widthRatio));
-    const angleFromWidth = Math.acos(clampedRatio); // 0° when ratio=1, 90° when ratio=0
-    
-    // Determine direction from nose position relative to eye center
-    const eyeMidX = (leftEye.x + rightEye.x) / 2;
-    const direction = nose.x < eyeMidX ? -1 : 1; // Nose left of eyes = showing left side
-    
-    rotationSignals.push({
-      angle: direction * angleFromWidth,
-      weight: 2.5 // High weight - this is very reliable
-    });
-  }
-  
-  // ===========================================
-  // SIGNAL 2: NOSE POSITION BEYOND EYE BOUNDS
-  // ===========================================
-  // In front view, nose.x is between the two eyes
-  // In side view, nose.x is beyond one of the eyes
-  const leftEyeX = Math.min(leftEye.x, leftEyeOuter.x);
-  const rightEyeX = Math.max(rightEye.x, rightEyeOuter.x);
-  
-  if (nose.x < leftEyeX) {
-    // Nose is to the left of the leftmost eye point - showing left side
-    const overshoot = leftEyeX - nose.x;
-    const normalizedOvershoot = overshoot / Math.max(0.01, effectiveEyeWidth);
-    const angleFromNose = Math.min(Math.PI / 2, normalizedOvershoot * (Math.PI / 2));
-    rotationSignals.push({
-      angle: -angleFromNose, // Negative = left side
-      weight: 2.0
-    });
-  } else if (nose.x > rightEyeX) {
-    // Nose is to the right of the rightmost eye point - showing right side
-    const overshoot = nose.x - rightEyeX;
-    const normalizedOvershoot = overshoot / Math.max(0.01, effectiveEyeWidth);
-    const angleFromNose = Math.min(Math.PI / 2, normalizedOvershoot * (Math.PI / 2));
-    rotationSignals.push({
-      angle: angleFromNose, // Positive = right side
-      weight: 2.0
-    });
-  }
-  
-  // ===========================================
-  // SIGNAL 3: MOUTH WIDTH
-  // ===========================================
-  // Similar to eye width - mouth corners are spread in front, compressed in side
-  const mouthWidth = Math.abs(mouthLeft.x - mouthRight.x);
-  const frontMouthWidth = 0.06;
-  const sideMouthWidth = 0.015;
-  
-  if (mouthWidth < frontMouthWidth) {
-    const widthRatio = (mouthWidth - sideMouthWidth) / (frontMouthWidth - sideMouthWidth);
-    const clampedRatio = Math.max(0, Math.min(1, widthRatio));
-    const angleFromMouth = Math.acos(clampedRatio);
-    
-    // Direction from nose vs mouth center
-    const mouthMidX = (mouthLeft.x + mouthRight.x) / 2;
-    const direction = nose.x < mouthMidX ? -1 : 1;
-    
-    rotationSignals.push({
-      angle: direction * angleFromMouth,
-      weight: 1.5
-    });
-  }
-  
-  // ===========================================
-  // SIGNAL 4: EAR-TO-NOSE DISTANCE ASYMMETRY
-  // ===========================================
-  // In front view, nose is roughly equidistant from both ears
-  // In side view, nose is much closer to one ear
+  // Get ear visibility
   const leftEarVis = leftEar.visibility ?? 0;
   const rightEarVis = rightEar.visibility ?? 0;
   
-  if (leftEarVis > 0.2 || rightEarVis > 0.2) {
-    const noseToLeftEar = Math.abs(nose.x - leftEar.x);
-    const noseToRightEar = Math.abs(nose.x - rightEar.x);
+  // ===========================================
+  // SIGNAL 1: NOSE POSITION RELATIVE TO EARS (PRIMARY - Most reliable)
+  // ===========================================
+  // This uses POSITION, not distance. The key insight:
+  // - In FRONT view: nose.x is BETWEEN leftEar.x and rightEar.x
+  // - In LEFT SIDE view: nose.x < leftEar.x (nose is to the LEFT of the left ear)
+  // - In RIGHT SIDE view: nose.x > rightEar.x (nose is to the RIGHT of the right ear)
+  //
+  // When showing left profile, the subject's left ear is visible but appears
+  // on the RIGHT side of the image, while the nose is on the LEFT side.
+  
+  if (leftEarVis > 0.15 || rightEarVis > 0.15) {
+    // Get ear positions (use whichever ear(s) are visible)
+    // In front view: leftEar.x < nose.x < rightEar.x
+    // In left side view: nose.x < leftEar.x (and rightEar.x)
+    // In right side view: nose.x > rightEar.x (and leftEar.x)
     
-    // In side view, one distance is very small, the other is large
-    const totalDist = noseToLeftEar + noseToRightEar;
-    if (totalDist > 0.02) {
-      const ratio = noseToLeftEar / totalDist; // 0.5 = centered, 0 = left side, 1 = right side
-      // Map ratio to angle
-      const angleFromEars = (ratio - 0.5) * Math.PI; // -90° to +90°
+    const noseX = nose.x;
+    const leftEarX = leftEar.x;
+    const rightEarX = rightEar.x;
+    
+    // Calculate the ear span (distance between ears, or estimate if one is hidden)
+    let earSpan: number;
+    if (leftEarVis > 0.3 && rightEarVis > 0.3) {
+      earSpan = Math.abs(rightEarX - leftEarX);
+    } else {
+      // Estimate ear span as ~0.15-0.20 in normalized coords for a front-facing head
+      earSpan = 0.15;
+    }
+    
+    // Check if nose is OUTSIDE the ear range (clear side view indicator)
+    if (noseX < leftEarX && noseX < rightEarX) {
+      // Nose is to the LEFT of both ears → showing LEFT SIDE
+      const overshoot = Math.min(leftEarX, rightEarX) - noseX;
+      const normalizedOvershoot = overshoot / Math.max(0.01, earSpan);
+      
+      // Map overshoot to angle: 0 = at ear, 1+ = full side view
+      const angleFromPosition = -Math.min(Math.PI/2, normalizedOvershoot * (Math.PI/2));
+      
+      // Strong weight - this is very reliable
+      const weight = 5.0 + Math.min(2.0, normalizedOvershoot * 2);
+      
       rotationSignals.push({
-        angle: Math.max(-Math.PI/2, Math.min(Math.PI/2, angleFromEars)),
-        weight: 1.2
+        angle: angleFromPosition,
+        weight: weight
       });
+    } else if (noseX > rightEarX && noseX > leftEarX) {
+      // Nose is to the RIGHT of both ears → showing RIGHT SIDE
+      const overshoot = noseX - Math.max(leftEarX, rightEarX);
+      const normalizedOvershoot = overshoot / Math.max(0.01, earSpan);
+      
+      const angleFromPosition = Math.min(Math.PI/2, normalizedOvershoot * (Math.PI/2));
+      const weight = 5.0 + Math.min(2.0, normalizedOvershoot * 2);
+      
+      rotationSignals.push({
+        angle: angleFromPosition,
+        weight: weight
+      });
+    } else {
+      // Nose is BETWEEN the ears → likely front view (or slight angle)
+      // Calculate where the nose is in the ear-to-ear range
+      const earMidX = (leftEarX + rightEarX) / 2;
+      const noseOffset = noseX - earMidX;
+      
+      if (earSpan > 0.02) {
+        // Normalize by ear span
+        const normalizedOffset = noseOffset / earSpan;
+        // Map to small angle (since nose is between ears, it's close to front)
+        const angleFromPosition = normalizedOffset * (Math.PI / 4); // Max ±45° when between ears
+        
+        rotationSignals.push({
+          angle: Math.max(-Math.PI/4, Math.min(Math.PI/4, angleFromPosition)),
+          weight: 3.0
+        });
+      }
     }
   }
   
   // ===========================================
-  // SIGNAL 5: EYE VISIBILITY ASYMMETRY (backup)
+  // SIGNAL 2: SINGLE EAR VISIBILITY (Supporting signal)
   // ===========================================
-  // Still useful as a backup signal
+  // If only one ear is visible with good confidence, that supports side detection
+  if (leftEarVis > 0.5 && rightEarVis < 0.25) {
+    // Only left ear clearly visible - supports left side
+    rotationSignals.push({
+      angle: -Math.PI / 3, // -60°
+      weight: 2.0
+    });
+  } else if (rightEarVis > 0.5 && leftEarVis < 0.25) {
+    // Only right ear clearly visible - supports right side
+    rotationSignals.push({
+      angle: Math.PI / 3, // +60°
+      weight: 2.0
+    });
+  }
+  
+  // ===========================================
+  // SIGNAL 3: NOSE-TO-EYE OFFSET (Secondary - less reliable)
+  // ===========================================
+  // MediaPipe often infers hidden eye positions, making this less reliable
+  // But it can still provide some signal, especially for intermediate angles
+  {
+    const eyeMidX = (leftEye.x + rightEye.x) / 2;
+    const noseOffset = nose.x - eyeMidX;
+    const eyeWidth = Math.abs(leftEye.x - rightEye.x);
+    
+    if (eyeWidth > 0.02) {
+      // Normalize by eye width
+      const normalizedOffset = noseOffset / eyeWidth;
+      
+      // Only use if there's significant offset (>0.3 eye widths)
+      if (Math.abs(normalizedOffset) > 0.3) {
+        const angleFromNose = Math.asin(Math.max(-1, Math.min(1, normalizedOffset / 2)));
+        rotationSignals.push({
+          angle: -angleFromNose,
+          weight: 1.0 // Low weight - not very reliable
+        });
+      }
+    }
+  }
+  
+  // ===========================================
+  // SIGNAL 4: EYE VISIBILITY ASYMMETRY (Backup)
+  // ===========================================
   const eyeVisDiff = leftEyeVis - rightEyeVis;
-  if (Math.abs(eyeVisDiff) > 0.15) {
+  if (Math.abs(eyeVisDiff) > 0.2) {
     const maxDiff = 0.6;
     const angleFromEyes = (eyeVisDiff / maxDiff) * (Math.PI / 2);
     rotationSignals.push({
       angle: Math.max(-Math.PI/2, Math.min(Math.PI/2, angleFromEyes)),
-      weight: 0.8
+      weight: 0.5 // Very low weight - backup only
     });
   }
   
