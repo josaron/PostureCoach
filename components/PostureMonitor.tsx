@@ -27,6 +27,8 @@ import {
 } from "@/lib/audioFeedback";
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
+import TipsModal from "./TipsModal";
+import RecalibrateTip from "./RecalibrateTip";
 
 // Custom pose connections - face and shoulders only (landmarks 0-12)
 // Excludes all body landmarks below shoulders to prevent hallucinated positions
@@ -112,6 +114,8 @@ export default function PostureMonitor() {
   const [calibratingAngle, setCalibratingAngle] = useState<ViewingAngle>("front");
   const [gaugeSize, setGaugeSize] = useState<number>(160);
   const [isLandscape, setIsLandscape] = useState<boolean>(false);
+  const [showTipsModal, setShowTipsModal] = useState<boolean>(false);
+  const [showRecalibrateTip, setShowRecalibrateTip] = useState<boolean>(false);
 
   // Detect orientation and responsive sizing
   useEffect(() => {
@@ -155,6 +159,24 @@ export default function PostureMonitor() {
         window.removeEventListener("resize", updateResponsiveSettings);
         window.removeEventListener("orientationchange", updateResponsiveSettings);
       };
+    }
+  }, []);
+
+  // Check if user has seen tips before
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const hasSeenTips = localStorage.getItem("posturecoach-tips-seen");
+      if (!hasSeenTips) {
+        setShowTipsModal(true);
+      }
+    }
+  }, []);
+
+  // Dismiss tips modal and remember preference
+  const dismissTipsModal = useCallback(() => {
+    setShowTipsModal(false);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("posturecoach-tips-seen", "true");
     }
   }, []);
 
@@ -330,6 +352,8 @@ export default function PostureMonitor() {
                               
                               setTimeout(() => {
                                 setCalibrationStep("idle");
+                                // Show recalibrate tip after calibration
+                                setTimeout(() => setShowRecalibrateTip(true), 500);
                               }, 1500);
                             } else {
                               setErrorMessage("Make sure to stand straight for good posture, then slouch forward for bad posture.");
@@ -409,6 +433,8 @@ export default function PostureMonitor() {
                               
                               setTimeout(() => {
                                 setCalibrationStep("idle");
+                                // Show recalibrate tip after calibration
+                                setTimeout(() => setShowRecalibrateTip(true), 500);
                               }, 1500);
                             } else {
                               setErrorMessage("Make sure to sit up straight for good posture, then slouch for bad posture. The difference must be noticeable.");
@@ -912,7 +938,7 @@ export default function PostureMonitor() {
 
       {/* Posture feedback overlay */}
       {cameraState === "active" && calibrationStep === "idle" && (
-        <PostureOverlay score={score} message={message} isDetecting={isDetecting} />
+        <PostureOverlay score={score} />
       )}
 
       {/* Start prompt - shown when idle */}
@@ -1096,48 +1122,70 @@ export default function PostureMonitor() {
   // Landscape layout: Video left, controls right
   if (isLandscape) {
     return (
-      <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-6 p-4">
-        {/* Left side - Video: 3:4 on mobile landscape (side view), 4:3 on desktop (front view) */}
-        <div className={`h-full shrink-0 ${isMobileLandscape ? 'aspect-[3/4] max-h-[350px]' : 'aspect-[4/3] max-h-[480px]'}`}>
-          {videoContainer}
-        </div>
+      <>
+        <div className="flex h-screen-safe w-full overflow-hidden items-center justify-center gap-6 p-4">
+          {/* Left side - Video: 3:4 on mobile landscape (side view), 4:3 on desktop (front view) */}
+          <div className={`h-full shrink-0 ${isMobileLandscape ? 'aspect-[3/4] max-h-[350px]' : 'aspect-[4/3] max-h-[480px]'}`}>
+            {videoContainer}
+          </div>
 
-        {/* Right side - Sidebar */}
-        <div className="h-full flex flex-col items-center justify-center max-w-[320px]">
-          {/* Header */}
-          <header className="text-center shrink-0 mb-3">
-            <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
-              PostureCoach
-            </h1>
-          </header>
-          
-          <div className="flex-1 min-h-0 flex items-center">
-            {sidebarContent}
+          {/* Right side - Sidebar */}
+          <div className="h-full flex flex-col items-center justify-center max-w-[320px]">
+            {/* Header */}
+            <header className="text-center shrink-0 mb-3">
+              <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
+                PostureCoach
+              </h1>
+            </header>
+            
+            <div className="flex-1 min-h-0 flex items-center">
+              {sidebarContent}
+            </div>
           </div>
         </div>
-      </div>
+
+        {/* Tips modal (first-use) */}
+        {showTipsModal && <TipsModal onDismiss={dismissTipsModal} />}
+        
+        {/* Recalibrate reminder tip */}
+        <RecalibrateTip 
+          show={showRecalibrateTip} 
+          onDismiss={() => setShowRecalibrateTip(false)} 
+        />
+      </>
     );
   }
 
   // Portrait layout: Vertical stack
   return (
-    <div className="flex flex-col h-screen-safe w-full p-3 gap-3 overflow-hidden items-center">
-      {/* Header */}
-      <header className="text-center shrink-0">
-        <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
-          PostureCoach
-        </h1>
-      </header>
+    <>
+      <div className="flex flex-col h-screen-safe w-full p-3 gap-3 overflow-hidden items-center">
+        {/* Header */}
+        <header className="text-center shrink-0">
+          <h1 className="text-xl font-bold bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 bg-clip-text text-transparent">
+            PostureCoach
+          </h1>
+        </header>
 
-      {/* Video container - 75% width, 3:4 aspect for portrait */}
-      <div className="w-3/4 aspect-[3/4] shrink-0">
-        {videoContainer}
+        {/* Video container - 75% width, 3:4 aspect for portrait */}
+        <div className="w-3/4 aspect-[3/4] shrink-0">
+          {videoContainer}
+        </div>
+
+        {/* Bottom section with gauge and controls */}
+        <div className="shrink-0 flex-1 flex items-center">
+          {sidebarContent}
+        </div>
       </div>
 
-      {/* Bottom section with gauge and controls */}
-      <div className="shrink-0 flex-1 flex items-center">
-        {sidebarContent}
-      </div>
-    </div>
+      {/* Tips modal (first-use) */}
+      {showTipsModal && <TipsModal onDismiss={dismissTipsModal} />}
+      
+      {/* Recalibrate reminder tip */}
+      <RecalibrateTip 
+        show={showRecalibrateTip} 
+        onDismiss={() => setShowRecalibrateTip(false)} 
+      />
+    </>
   );
 }
