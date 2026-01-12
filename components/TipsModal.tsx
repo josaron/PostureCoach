@@ -15,14 +15,14 @@ export default function TipsModal({ onDismiss }: TipsModalProps) {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <h2 className="text-lg md:text-xl font-semibold text-white text-center mb-4">Quick Tips</h2>
+        <h2 className="text-lg md:text-xl font-bold text-white text-center mb-4">Quick Tips</h2>
 
         {/* Tips */}
         <div className="space-y-3 mb-5">
           {/* Tip 1 */}
           <div className="flex items-center gap-3">
             <span className="text-lg">📷</span>
-            <p className="text-white text-sm md:text-base">
+            <p className="text-white text-sm md:text-base font-medium">
               Face camera directly
             </p>
           </div>
@@ -30,8 +30,8 @@ export default function TipsModal({ onDismiss }: TipsModalProps) {
           {/* Tip 2 */}
           <div className="flex items-center gap-3">
             <span className="text-lg">🔄</span>
-            <p className="text-white text-sm md:text-base">
-              Tap <strong className="text-amber-400">Recalibrate</strong> if you move
+            <p className="text-white text-sm md:text-base font-medium">
+              Tap <strong className="text-amber-400 font-semibold">Recalibrate</strong> if you move
             </p>
           </div>
         </div>
@@ -39,7 +39,7 @@ export default function TipsModal({ onDismiss }: TipsModalProps) {
         {/* Action button */}
         <button
           onClick={onDismiss}
-          className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 rounded-lg font-medium text-white text-sm transition-colors active:scale-[0.98]"
+          className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 rounded-lg font-semibold text-white text-sm transition-colors active:scale-[0.98]"
         >
           Got it
         </button>
