@@ -34,6 +34,14 @@ export default function TipsModal({ onDismiss }: TipsModalProps) {
               Tap <strong className="text-amber-400 font-semibold">Recalibrate</strong> if you move
             </p>
           </div>
+
+          {/* Tip 3 - Privacy */}
+          <div className="flex items-center gap-3">
+            <span className="text-lg">🔒</span>
+            <p className="text-white text-sm md:text-base font-medium">
+              <strong className="text-emerald-400">100% private</strong> — video never leaves your device
+            </p>
+          </div>
         </div>
 
         {/* Action button */}
