@@ -1029,10 +1029,10 @@ export default function PostureMonitor() {
           {/* Tagline */}
           <div className="text-center mb-8 px-4">
             <h2 className="text-white text-xl font-semibold mb-2">
-              Your AI-powered posture coach
+              Posture Coach
             </h2>
             <p className="text-gray-400 text-sm max-w-xs">
-              Real-time feedback to help desk workers sit better and feel better
+              Sit straighter at your desk. Feel better everywhere.
             </p>
           </div>
 
