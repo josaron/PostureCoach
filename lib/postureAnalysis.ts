@@ -47,21 +47,28 @@ export interface PostureCategoryInfo {
 
 /**
  * Classify a raw (unclamped) percentage into a posture category
+ * Thresholds:
+ * - Below 15%: Poor
+ * - 15-35%: Slouching
+ * - 36-60%: Okay
+ * - 61-75%: Solid
+ * - 76-100%: Excellent
+ * - Above 100%: Impeccable
  */
-export function classifyPosture(rawPercent: number): PostureCategoryInfo {
-  if (rawPercent < 0) {
+export function classifyPosture(score: number): PostureCategoryInfo {
+  if (score < 15) {
     return { category: "poor", label: "Poor", color: "hsl(0, 70%, 50%)" };
   }
-  if (rawPercent <= 25) {
+  if (score <= 35) {
     return { category: "slouching", label: "Slouching", color: "hsl(15, 70%, 50%)" };
   }
-  if (rawPercent <= 50) {
+  if (score <= 60) {
     return { category: "okay", label: "Okay", color: "hsl(40, 70%, 50%)" };
   }
-  if (rawPercent <= 75) {
+  if (score <= 75) {
     return { category: "solid", label: "Solid", color: "hsl(75, 70%, 50%)" };
   }
-  if (rawPercent <= 100) {
+  if (score <= 100) {
     return { category: "excellent", label: "Excellent", color: "hsl(100, 70%, 50%)" };
   }
   return { category: "impeccable", label: "Impeccable", color: "hsl(180, 70%, 50%)" };
@@ -812,7 +819,7 @@ function analyzePostureSide(
     },
     message: getPostureMessage(finalScore, issues),
     angle: side,
-    categoryInfo: classifyPosture(rawPercent),
+    categoryInfo: classifyPosture(finalScore),
     rawPercent,
     details: {
       headHeight: normalizedVertical,
@@ -928,7 +935,7 @@ function analyzePostureIntermediate(
     metrics: interpolatedMetrics,
     message: getPostureMessage(interpolatedScore, allIssues),
     angle: angleInfo.category,
-    categoryInfo: classifyPosture(interpolatedRawPercent),
+    categoryInfo: classifyPosture(interpolatedScore),
     rawPercent: interpolatedRawPercent,
     details: interpolatedDetails,
     issues: allIssues.slice(0, 2), // Limit to top 2 issues
@@ -1159,7 +1166,7 @@ function analyzePostureFrontOnly(
     },
     message: getPostureMessage(finalScore, issues),
     angle: "front" as ViewingAngle,
-    categoryInfo: classifyPosture(rawPercent),
+    categoryInfo: classifyPosture(finalScore),
     rawPercent,
     details: {
       headHeight: normalizedHeadHeight,

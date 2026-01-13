@@ -282,3 +282,174 @@ export const announcePhase = (phase: "good" | "bad" | "complete" | "failed"): vo
 
   speak(messages[phase]);
 };
+
+// ============================================
+// POSTURE NOTIFICATION SYSTEM
+// ============================================
+
+import type { NotificationSettings } from "./notificationSettings";
+
+/**
+ * Result of triggering a posture nudge
+ * Used to coordinate visual notifications which require React state
+ */
+export interface NudgeResult {
+  playedAudio: boolean;
+  sentBrowserNotification: boolean;
+  vibratedDevice: boolean;
+  shouldShowVisual: boolean;
+}
+
+/**
+ * Play a gentle posture nudge sound
+ * Two-tone chime that's attention-getting but not jarring
+ */
+export const playPostureNudge = (): void => {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const now = ctx.currentTime;
+
+    // First tone: C5 (soft)
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.connect(gain1);
+    gain1.connect(ctx.destination);
+    osc1.frequency.value = 523;
+    osc1.type = "sine";
+    gain1.gain.setValueAtTime(0.15, now);
+    gain1.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+    osc1.start(now);
+    osc1.stop(now + 0.12);
+
+    // Second tone: E5 (softer, slightly delayed)
+    const osc2 = ctx.createOscillator();
+    const gain2 = ctx.createGain();
+    osc2.connect(gain2);
+    gain2.connect(ctx.destination);
+    osc2.frequency.value = 659;
+    osc2.type = "sine";
+    gain2.gain.setValueAtTime(0.12, now + 0.12);
+    gain2.gain.exponentialRampToValueAtTime(0.01, now + 0.27);
+    osc2.start(now + 0.12);
+    osc2.stop(now + 0.27);
+  } catch (error) {
+    console.warn("Posture nudge sound failed:", error);
+  }
+};
+
+/**
+ * Trigger device vibration (mobile only)
+ * Returns true if vibration was supported and triggered
+ * 
+ * Note: Not supported on iOS Safari
+ */
+export const vibrateDevice = (pattern: number | number[] = 200): boolean => {
+  if (typeof navigator === "undefined" || !("vibrate" in navigator)) {
+    return false;
+  }
+
+  try {
+    navigator.vibrate(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Check if browser notifications are supported
+ */
+export const isBrowserNotificationSupported = (): boolean => {
+  return typeof window !== "undefined" && "Notification" in window;
+};
+
+/**
+ * Request permission for browser notifications
+ * Must be called during a user gesture (click/tap)
+ */
+export const requestNotificationPermission = async (): Promise<boolean> => {
+  if (!isBrowserNotificationSupported()) return false;
+
+  if (Notification.permission === "granted") return true;
+  if (Notification.permission === "denied") return false;
+
+  try {
+    const permission = await Notification.requestPermission();
+    return permission === "granted";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Get current browser notification permission status
+ */
+export const getNotificationPermission = (): NotificationPermission | "unsupported" => {
+  if (!isBrowserNotificationSupported()) return "unsupported";
+  return Notification.permission;
+};
+
+/**
+ * Send a browser notification
+ * Only works if permission has been granted
+ */
+export const sendBrowserNotification = (title: string, body: string): boolean => {
+  if (!isBrowserNotificationSupported()) return false;
+  if (Notification.permission !== "granted") return false;
+
+  try {
+    new Notification(title, {
+      body,
+      icon: "/icon-192.png",
+      tag: "posture-nudge", // Prevents duplicate notifications
+      silent: false,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Trigger a posture nudge based on user settings
+ * Dispatches to the appropriate notification type
+ */
+export const triggerPostureNudge = (settings: NotificationSettings): NudgeResult => {
+  const result: NudgeResult = {
+    playedAudio: false,
+    sentBrowserNotification: false,
+    vibratedDevice: false,
+    shouldShowVisual: false,
+  };
+
+  switch (settings.notificationType) {
+    case "audio":
+      playPostureNudge();
+      result.playedAudio = true;
+      break;
+
+    case "voice":
+      speak("Sit up straight", 1.0);
+      break;
+
+    case "browser":
+      result.sentBrowserNotification = sendBrowserNotification(
+        "PostureCoach",
+        "Time to sit up straight! 🪑"
+      );
+      break;
+
+    case "vibration":
+      // Double-buzz pattern for gentle notification
+      result.vibratedDevice = vibrateDevice([150, 100, 150]);
+      break;
+
+    case "visual":
+      result.shouldShowVisual = true;
+      break;
+  }
+
+  return result;
+};

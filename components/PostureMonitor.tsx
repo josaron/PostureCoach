@@ -26,11 +26,20 @@ import {
   playErrorSound,
   playPhaseTransitionSound,
   announcePhase,
+  triggerPostureNudge,
 } from "@/lib/audioFeedback";
+import {
+  NotificationSettings,
+  DEFAULT_SETTINGS,
+  loadSettings,
+  shouldNotifyForScore,
+} from "@/lib/notificationSettings";
 import PostureGauge from "./PostureGauge";
 import PostureOverlay from "./PostureOverlay";
 import TipsModal from "./TipsModal";
 import RecalibrateTip from "./RecalibrateTip";
+import SettingsPanel from "./SettingsPanel";
+import VisualNudge from "./VisualNudge";
 
 // Custom pose connections - face and shoulders only (landmarks 0-12)
 // Excludes all body landmarks below shoulders to prevent hallucinated positions
@@ -119,6 +128,77 @@ export default function PostureMonitor() {
   const [isLandscape, setIsLandscape] = useState<boolean>(false);
   const [showTipsModal, setShowTipsModal] = useState<boolean>(false);
   const [showRecalibrateTip, setShowRecalibrateTip] = useState<boolean>(false);
+  
+  // Notification system state
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(DEFAULT_SETTINGS);
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [visualNudgeTrigger, setVisualNudgeTrigger] = useState<number>(0);
+  const badPostureStartRef = useRef<number | null>(null);
+  const lastNudgeTimeRef = useRef<number>(0);
+  const snoozeUntilRef = useRef<number>(0);
+
+  // Handle visual nudge dismiss
+  const handleVisualNudgeDismiss = useCallback(() => {
+    setVisualNudgeTrigger(0);
+  }, []);
+
+  // Handle visual nudge snooze
+  const handleVisualNudgeSnooze = useCallback((durationSeconds: number) => {
+    setVisualNudgeTrigger(0);
+    snoozeUntilRef.current = Date.now() + durationSeconds * 1000;
+  }, []);
+
+  // Load notification settings on mount
+  useEffect(() => {
+    setNotificationSettings(loadSettings());
+  }, []);
+
+  // Check posture and trigger notifications if needed
+  const checkPostureNotification = useCallback(
+    (rawPercent: number) => {
+      if (!notificationSettings.enabled) {
+        badPostureStartRef.current = null;
+        return;
+      }
+
+      const now = Date.now();
+      
+      // Check if currently snoozed
+      if (now < snoozeUntilRef.current) {
+        return;
+      }
+      
+      const isBadPosture = shouldNotifyForScore(rawPercent, notificationSettings.threshold);
+
+      if (isBadPosture) {
+        // Start tracking if not already
+        if (!badPostureStartRef.current) {
+          badPostureStartRef.current = now;
+        } else {
+          const elapsed = now - badPostureStartRef.current;
+          const sinceLast = now - lastNudgeTimeRef.current;
+
+          // Check if we should trigger a notification
+          if (
+            elapsed > notificationSettings.delaySeconds * 1000 &&
+            sinceLast > notificationSettings.cooldownSeconds * 1000
+          ) {
+            const result = triggerPostureNudge(notificationSettings);
+            lastNudgeTimeRef.current = now;
+
+            // Handle visual notification (requires React state)
+            if (result.shouldShowVisual) {
+              setVisualNudgeTrigger(now);
+            }
+          }
+        }
+      } else {
+        // Reset timer when posture improves
+        badPostureStartRef.current = null;
+      }
+    },
+    [notificationSettings]
+  );
 
   // Detect orientation and responsive sizing
   useEffect(() => {
@@ -564,6 +644,9 @@ export default function PostureMonitor() {
       // Don't override calibration messages
       if (calibrationStep === "idle") {
         setMessage(analysis.message);
+        
+        // Check if we should trigger a posture notification
+        checkPostureNotification(analysis.rawPercent);
       }
 
       // Draw visualization when enabled
@@ -682,7 +765,7 @@ export default function PostureMonitor() {
     }
 
     animationFrameRef.current = requestAnimationFrame(detectPose);
-  }, [showSkeleton, privacyMode, calibration, calibrationStep]);
+  }, [showSkeleton, privacyMode, calibration, calibrationStep, checkPostureNotification]);
 
 // Start monitoring
   const startMonitoring = useCallback(() => {
@@ -793,7 +876,9 @@ export default function PostureMonitor() {
 
       {/* Calibration overlay - Step 1: Good posture */}
       {calibrationStep === "countdown-good" && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-4">
+        <div className={`absolute inset-0 flex flex-col items-center justify-center z-10 p-4 ${
+          privacyMode ? "bg-black/40" : "bg-black/80 backdrop-blur-sm"
+        }`}>
           <div className="mb-2 px-3 py-1 bg-violet-500/20 border border-violet-500/40 rounded-full">
             <span className="text-violet-400 text-xs font-medium">
               {calibratingAngle === "front" ? "📷 Front View" : 
@@ -820,7 +905,9 @@ export default function PostureMonitor() {
 
       {/* Calibration overlay - Step 2: Bad posture */}
       {calibrationStep === "countdown-bad" && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm z-10 p-4">
+        <div className={`absolute inset-0 flex flex-col items-center justify-center z-10 p-4 ${
+          privacyMode ? "bg-black/40" : "bg-black/80 backdrop-blur-sm"
+        }`}>
           <div className="mb-2 px-3 py-1 bg-violet-500/20 border border-violet-500/40 rounded-full">
             <span className="text-violet-400 text-xs font-medium">
               {calibratingAngle === "front" ? "📷 Front View" : 
@@ -939,6 +1026,16 @@ export default function PostureMonitor() {
       {/* Start prompt - shown when idle */}
       {cameraState === "idle" && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm">
+          {/* Tagline */}
+          <div className="text-center mb-8 px-4">
+            <h2 className="text-white text-xl font-semibold mb-2">
+              Your AI-powered posture coach
+            </h2>
+            <p className="text-gray-400 text-sm max-w-xs">
+              Real-time feedback to help desk workers sit better and feel better
+            </p>
+          </div>
+
           <button
             onClick={startMonitoring}
             disabled={isModelLoading}
@@ -1106,6 +1203,17 @@ export default function PostureMonitor() {
             </svg>
             {!isLandscape && "Metrics"}
           </button>
+
+          <button
+            onClick={() => setShowSettings(true)}
+            className="touch-target flex items-center justify-center w-10 h-10 rounded-lg bg-gray-700/50 text-gray-400 hover:text-gray-300 border border-gray-600/50 transition-all"
+            title="Notification settings"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </button>
         </div>
       )}
     </div>
@@ -1147,6 +1255,22 @@ export default function PostureMonitor() {
           show={showRecalibrateTip} 
           onDismiss={() => setShowRecalibrateTip(false)} 
         />
+
+        {/* Settings panel */}
+        <SettingsPanel
+          isOpen={showSettings}
+          onClose={() => setShowSettings(false)}
+          onSettingsChange={setNotificationSettings}
+          isMobile={isMobileRef.current}
+          onTestVisual={() => setVisualNudgeTrigger(Date.now())}
+        />
+
+        {/* Visual nudge overlay */}
+        <VisualNudge 
+          trigger={visualNudgeTrigger} 
+          onDismiss={handleVisualNudgeDismiss}
+          onSnooze={handleVisualNudgeSnooze}
+        />
       </>
     );
   }
@@ -1181,6 +1305,18 @@ export default function PostureMonitor() {
         show={showRecalibrateTip} 
         onDismiss={() => setShowRecalibrateTip(false)} 
       />
+
+      {/* Settings panel */}
+      <SettingsPanel
+        isOpen={showSettings}
+        onClose={() => setShowSettings(false)}
+        onSettingsChange={setNotificationSettings}
+        isMobile={isMobileRef.current}
+        onTestVisual={() => setVisualNudgeTrigger(Date.now())}
+      />
+
+      {/* Visual nudge overlay */}
+      <VisualNudge trigger={visualNudgeTrigger} isMobile={isMobileRef.current} />
     </>
   );
 }
