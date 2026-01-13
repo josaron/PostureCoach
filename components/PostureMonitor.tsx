@@ -1316,7 +1316,11 @@ export default function PostureMonitor() {
       />
 
       {/* Visual nudge overlay */}
-      <VisualNudge trigger={visualNudgeTrigger} isMobile={isMobileRef.current} />
+      <VisualNudge
+        trigger={visualNudgeTrigger}
+        onDismiss={handleVisualNudgeDismiss}
+        onSnooze={handleVisualNudgeSnooze}
+      />
     </>
   );
 }

@@ -151,7 +151,7 @@ export default function SettingsPanel({
     },
     {
       type: "browser",
-      label: "🔔 Desktop Notifications",
+      label: "🔔 Desktop",
       available: browserPermission !== "unsupported" && browserPermission !== "denied",
       hidden: isMobile, // Hide on mobile
     },
