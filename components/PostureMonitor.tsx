@@ -40,6 +40,7 @@ import TipsModal from "./TipsModal";
 import RecalibrateTip from "./RecalibrateTip";
 import SettingsPanel from "./SettingsPanel";
 import VisualNudge from "./VisualNudge";
+import { useLicense } from "./LicenseGate";
 
 // Custom pose connections - face and shoulders only (landmarks 0-12)
 // Excludes all body landmarks below shoulders to prevent hallucinated positions
@@ -91,6 +92,7 @@ const CALIBRATION_MESSAGES = {
 const COUNTDOWN_SECONDS = 7;
 
 export default function PostureMonitor() {
+  const { logout: licenseLogout } = useLicense();
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const poseLandmarkerRef = useRef<PoseLandmarker | null>(null);
@@ -1271,6 +1273,7 @@ export default function PostureMonitor() {
           onSettingsChange={setNotificationSettings}
           isMobile={isMobileRef.current}
           onTestVisual={() => setVisualNudgeTrigger(Date.now())}
+          onLogout={licenseLogout}
         />
 
         {/* Visual nudge overlay */}
@@ -1323,6 +1326,7 @@ export default function PostureMonitor() {
         onSettingsChange={setNotificationSettings}
         isMobile={isMobileRef.current}
         onTestVisual={() => setVisualNudgeTrigger(Date.now())}
+        onLogout={licenseLogout}
       />
 
       {/* Visual nudge overlay */}

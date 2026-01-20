@@ -1,0 +1,67 @@
+<svg width="240" height="240" viewBox="0 0 240 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Main gradient -->
+    <linearGradient id="mainGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#34d399"/>
+      <stop offset="50%" style="stop-color:#2dd4bf"/>
+      <stop offset="100%" style="stop-color:#22d3ee"/>
+    </linearGradient>
+    
+    <!-- Background gradient -->
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" style="stop-color:#1a1a2e"/>
+      <stop offset="100%" style="stop-color:#0a0a0f"/>
+    </radialGradient>
+    
+    <!-- Subtle glow -->
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="8" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  
+  <!-- Background -->
+  <rect width="240" height="240" rx="48" fill="url(#bgGlow)"/>
+  
+  <!-- Decorative circle arcs -->
+  <circle cx="120" cy="120" r="90" stroke="url(#mainGradient)" stroke-width="2" stroke-opacity="0.2" fill="none"/>
+  <circle cx="120" cy="120" r="75" stroke="url(#mainGradient)" stroke-width="1" stroke-opacity="0.1" fill="none"/>
+  
+  <!-- Posture figure with good posture -->
+  <g filter="url(#glow)" transform="translate(120, 120)">
+    <!-- Head -->
+    <circle cx="0" cy="-45" r="22" fill="url(#mainGradient)"/>
+    
+    <!-- Neck -->
+    <rect x="-6" y="-25" width="12" height="15" rx="6" fill="url(#mainGradient)"/>
+    
+    <!-- Shoulders - straight line showing good posture -->
+    <rect x="-40" y="-12" width="80" height="10" rx="5" fill="url(#mainGradient)"/>
+    
+    <!-- Spine - perfectly vertical showing good posture -->
+    <rect x="-8" y="-5" width="16" height="55" rx="8" fill="url(#mainGradient)"/>
+    
+    <!-- Check mark indicator for "good posture" -->
+    <g transform="translate(35, -50)">
+      <circle cx="0" cy="0" r="14" fill="#0a0a0f" stroke="url(#mainGradient)" stroke-width="2"/>
+      <path d="M-6 0 L-2 4 L6 -4" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+  </g>
+  
+  <!-- Subtle grid dots pattern -->
+  <g opacity="0.05">
+    <circle cx="40" cy="40" r="2" fill="white"/>
+    <circle cx="80" cy="40" r="2" fill="white"/>
+    <circle cx="120" cy="40" r="2" fill="white"/>
+    <circle cx="160" cy="40" r="2" fill="white"/>
+    <circle cx="200" cy="40" r="2" fill="white"/>
+    <circle cx="40" cy="200" r="2" fill="white"/>
+    <circle cx="80" cy="200" r="2" fill="white"/>
+    <circle cx="120" cy="200" r="2" fill="white"/>
+    <circle cx="160" cy="200" r="2" fill="white"/>
+    <circle cx="200" cy="200" r="2" fill="white"/>
+  </g>
+</svg>

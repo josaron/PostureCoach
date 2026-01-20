@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PostureCoach Logo - Product Hunt Thumbnail</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #1a1a2e;
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 40px;
+      gap: 40px;
+    }
+    h1 {
+      color: #e8e8ed;
+      font-size: 24px;
+      font-weight: 600;
+    }
+    .logo-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+    .logo-label {
+      color: #9ca3af;
+      font-size: 14px;
+    }
+    .logo-wrapper {
+      background: transparent;
+      padding: 0;
+    }
+    .instructions {
+      max-width: 400px;
+      text-align: center;
+      color: #6b7280;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .instructions strong {
+      color: #34d399;
+    }
+    .download-btn {
+      background: linear-gradient(135deg, #34d399, #2dd4bf, #22d3ee);
+      color: #0a0a0f;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+    .download-btn:hover {
+      transform: scale(1.05);
+      box-shadow: 0 4px 20px rgba(52, 211, 153, 0.3);
+    }
+  </style>
+</head>
+<body>
+  <h1>PostureCoach Logo</h1>
+  
+  <div class="logo-container">
+    <span class="logo-label">240×240px (Product Hunt thumbnail size)</span>
+    <div class="logo-wrapper">
+      <svg width="240" height="240" viewBox="0 0 240 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="mainGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" style="stop-color:#34d399"/>
+            <stop offset="50%" style="stop-color:#2dd4bf"/>
+            <stop offset="100%" style="stop-color:#22d3ee"/>
+          </linearGradient>
+          <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" style="stop-color:#1a1a2e"/>
+            <stop offset="100%" style="stop-color:#0a0a0f"/>
+          </radialGradient>
+          <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation="8" result="coloredBlur"/>
+            <feMerge>
+              <feMergeNode in="coloredBlur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
+        </defs>
+        <rect width="240" height="240" rx="48" fill="url(#bgGlow)"/>
+        <circle cx="120" cy="120" r="90" stroke="url(#mainGradient)" stroke-width="2" stroke-opacity="0.2" fill="none"/>
+        <circle cx="120" cy="120" r="75" stroke="url(#mainGradient)" stroke-width="1" stroke-opacity="0.1" fill="none"/>
+        <g filter="url(#glow)" transform="translate(120, 120)">
+          <circle cx="0" cy="-45" r="22" fill="url(#mainGradient)"/>
+          <rect x="-6" y="-25" width="12" height="15" rx="6" fill="url(#mainGradient)"/>
+          <rect x="-40" y="-12" width="80" height="10" rx="5" fill="url(#mainGradient)"/>
+          <rect x="-8" y="-5" width="16" height="55" rx="8" fill="url(#mainGradient)"/>
+          <g transform="translate(35, -50)">
+            <circle cx="0" cy="0" r="14" fill="#0a0a0f" stroke="url(#mainGradient)" stroke-width="2"/>
+            <path d="M-6 0 L-2 4 L6 -4" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          </g>
+        </g>
+        <g opacity="0.05">
+          <circle cx="40" cy="40" r="2" fill="white"/>
+          <circle cx="80" cy="40" r="2" fill="white"/>
+          <circle cx="120" cy="40" r="2" fill="white"/>
+          <circle cx="160" cy="40" r="2" fill="white"/>
+          <circle cx="200" cy="40" r="2" fill="white"/>
+          <circle cx="40" cy="200" r="2" fill="white"/>
+          <circle cx="80" cy="200" r="2" fill="white"/>
+          <circle cx="120" cy="200" r="2" fill="white"/>
+          <circle cx="160" cy="200" r="2" fill="white"/>
+          <circle cx="200" cy="200" r="2" fill="white"/>
+        </g>
+      </svg>
+    </div>
+  </div>
+  
+  <button class="download-btn" onclick="downloadPNG()">Download as PNG</button>
+  
+  <p class="instructions">
+    Click the button above to download as PNG, or<br>
+    <strong>Right-click → Save Image As</strong> to save the SVG directly.
+  </p>
+
+  <script>
+    function downloadPNG() {
+      const svg = document.querySelector('svg');
+      const canvas = document.createElement('canvas');
+      canvas.width = 240;
+      canvas.height = 240;
+      const ctx = canvas.getContext('2d');
+      
+      const svgData = new XMLSerializer().serializeToString(svg);
+      const svgBlob = new Blob([svgData], {type: 'image/svg+xml;charset=utf-8'});
+      const url = URL.createObjectURL(svgBlob);
+      
+      const img = new Image();
+      img.onload = function() {
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        
+        canvas.toBlob(function(blob) {
+          const link = document.createElement('a');
+          link.download = 'posturecoach-logo.png';
+          link.href = URL.createObjectURL(blob);
+          link.click();
+          URL.revokeObjectURL(link.href);
+        }, 'image/png');
+      };
+      img.src = url;
+    }
+  </script>
+</body>
+</html>
